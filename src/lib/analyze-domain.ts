@@ -36,7 +36,7 @@ type DnsType = (typeof dnsTypes)[number];
 type DnsRecords = Record<DnsType, string[]>;
 
 const emptyDns = (): DnsRecords =>
-  Object.fromEntries(dnsTypes.map((type) => [type, []])) as DnsRecords;
+  Object.fromEntries(dnsTypes.map((type) => [type, []])) as unknown as DnsRecords;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
@@ -115,7 +115,7 @@ async function queryDns(name: string, type: DnsType | 'DS' | 'DNSKEY' | 'DMARC' 
 
 async function getDnsRecords(domain: string) {
   const entries = await Promise.all(dnsTypes.map(async (type) => [type, await queryDns(domain, type)]));
-  return { ...emptyDns(), ...Object.fromEntries(entries) } as DnsRecords;
+  return { ...emptyDns(), ...Object.fromEntries(entries) } as unknown as DnsRecords;
 }
 
 async function discoverSubdomains(domain: string) {
