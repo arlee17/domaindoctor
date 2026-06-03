@@ -31,16 +31,6 @@ function hideLoading() {
 
 const storageKey = 'domaindoctor:domains';
 const themeKey = 'domaindoctor:theme';
-const providers = ['Cloudflare', 'Akamai', 'Fastly', 'Amazon CloudFront', 'Google Cloud'];
-const registrars = ['Ionos', 'Namecheap', 'Cloudflare Registrar', 'GoDaddy', 'Google Domains'];
-const countries = [
-  ['Madrid', 'Spain', 'ES', 'Europe/Madrid'],
-  ['Frankfurt', 'Germany', 'DE', 'Europe/Berlin'],
-  ['Paris', 'France', 'FR', 'Europe/Paris'],
-  ['Toronto', 'Canada', 'CA', 'America/Toronto'],
-  ['Ashburn', 'United States', 'US', 'America/New_York']
-];
-
 const qs = (selector) => document.querySelector(selector);
 const dnsTypes = ['A', 'AAAA', 'NS', 'MX', 'TXT', 'SOA', 'CNAME', 'SRV', 'CAA'];
 const subdomainPrefixes = [
@@ -294,12 +284,14 @@ async function getUrlhausCheck(domain) {
 // ─── End API integrations ────────────────────────────────────────────────────
 
 function scoreClass(score) {
+  if (score == null || Number.isNaN(score)) return 'status-info';
   if (score >= 85) return 'status-good';
   if (score >= 65) return 'status-warn';
   return 'status-bad';
 }
 
 function scoreLabel(score) {
+  if (score == null || Number.isNaN(score)) return 'N/A';
   if (score >= 85) return 'Healthy';
   if (score >= 65) return 'Review';
   return 'Critical';
@@ -335,18 +327,16 @@ async function queryDns(domain, type) {
     .map((answer) => answer.data.replace(/^"|"$/g, ''));
 }
 
-async function getDnsRecords(domain, fallbackDns) {
+function emptyDnsRecords() {
+  return Object.fromEntries(dnsTypes.map((type) => [type, []]));
+}
+
+async function getDnsRecords(domain) {
   try {
     const entries = await Promise.all(dnsTypes.map(async (type) => [type, await queryDns(domain, type)]));
-    const records = Object.fromEntries(entries);
-    return Object.fromEntries(
-      Object.entries({ ...fallbackDns, ...records }).map(([type, values]) => [
-        type,
-        values.length ? values : fallbackDns[type] || []
-      ])
-    );
+    return { ...emptyDnsRecords(), ...Object.fromEntries(entries) };
   } catch {
-    return fallbackDns;
+    return emptyDnsRecords();
   }
 }
 
@@ -390,7 +380,7 @@ async function getMailPolicies(domain, dns, fallback) {
     return {
       ...fallback,
       SPF: spf || fallback.SPF,
-      DKIM: dkimRecords.length ? `${dkimRecords.length} selector(es) publicados` : fallback.DKIM,
+      DKIM: dkimRecords.length ? `${dkimRecords.length} selector(s) published` : fallback.DKIM,
       DMARC: dmarc.find((record) => record.includes('v=DMARC1')) || fallback.DMARC,
       MTA_STS: mtaSts.find((record) => record.includes('v=STSv1')) || fallback.MTA_STS,
       TLS_RPT: tlsRpt.find((record) => record.includes('v=TLSRPTv1')) || fallback.TLS_RPT
@@ -458,7 +448,7 @@ function deriveEndpointSurface(domain, subdomains) {
   return candidates.map(([label, url, active]) => ({
     label,
     url,
-    status: active ? 'Likely reachable' : 'Not resolved in probe'
+    status: active ? 'DNS candidate' : 'Not resolved in DNS probe'
   }));
 }
 
@@ -476,9 +466,9 @@ function classifyTxtRecords(dns) {
 async function buildReport(domain, onProgress = () => {}) {
   const seed = hashDomain(domain);
   const tld = domain.split('.').at(-1);
-  const provider = pick(providers, seed);
-  const registrar = pick(registrars, seed, 2);
-  const location = pick(countries, seed, 1);
+  const provider = 'Unknown';
+  const registrar = 'Unknown';
+  const location = ['Unknown', 'Unknown', 'N/A', 'Unknown'];
   const base = 72 + (seed % 24);
   const hasStrictDmarc = seed % 3 !== 0;
   const hasDkim = seed % 4 !== 0;
@@ -489,22 +479,10 @@ async function buildReport(domain, onProgress = () => {}) {
   const expiresYear = new Date().getFullYear() + 1 + (seed % 3);
   const ipSuffix = 20 + (seed % 200);
 
-  const fallbackDns = {
-    A: [`104.21.${seed % 255}.${ipSuffix}`, `172.67.${(seed + 32) % 255}.${ipSuffix}`],
-    AAAA: [`2606:4700:303${seed % 8}::6815:${ipSuffix.toString(16)}`],
-    NS: [`ada.ns.${provider.toLowerCase().split(' ')[0]}.com`, `mark.ns.${provider.toLowerCase().split(' ')[0]}.com`],
-    MX: [`10 mx1.${domain}`, `20 mx2.${domain}`],
-    TXT: [`v=spf1 include:_spf.${domain} -all`, hasDkim ? `dkim=enabled selector=default` : 'dkim=missing'],
-    SOA: [`ns1.${domain} hostmaster.${domain} 2026060201 3600 900 1209600 300`],
-    CNAME: [`www -> ${domain}`],
-    SRV: seed % 2 === 0 ? [`_sip._tcp.${domain} 10 60 5060 sip.${domain}`] : [],
-    CAA: seed % 2 === 0 ? [`0 issue "letsencrypt.org"`] : []
-  };
-
   // Launch all real API calls + DNS in parallel
   onProgress(8, 'Resolving DNS records…');
   const [dns, subdomains, whoisData, archiveData, crtData, observatoryData, trancoRank, urlhausData] = await Promise.all([
-    getDnsRecords(domain, fallbackDns),
+    getDnsRecords(domain),
     discoverSubdomains(domain),
     getWhois(domain),
     getArchiveData(domain),
@@ -521,40 +499,48 @@ async function buildReport(domain, onProgress = () => {}) {
 
   onProgress(62, 'Building WHOIS & registry data…');
   const fallbackMail = {
-    score: clamp(58 + (hasStrictDmarc ? 18 : 0) + (hasDkim ? 14 : 0), 42, 100),
-    SPF: 'v=spf1 include:_spf.google.com -all',
-    DKIM: hasDkim ? 'Default selector published' : 'Not detected',
-    DMARC: hasStrictDmarc ? 'p=reject; rua=mailto:dmarc@' + domain : 'p=none',
-    MX: dns.MX?.join(', ') || `mx1.${domain}, mx2.${domain}`,
-    MTA_STS: seed % 3 === 0 ? 'Not published' : 'Active',
-    TLS_RPT: seed % 2 === 0 ? 'Active' : 'Not published'
+    score: 0,
+    SPF: 'Not found',
+    DKIM: 'Not found',
+    DMARC: 'Not found',
+    MX: dns.MX?.join(', ') || 'Not found',
+    MTA_STS: 'Not found',
+    TLS_RPT: 'Not found'
   };
   const mail = await getMailPolicies(domain, dns, fallbackMail);
+  const hasSpf = mail.SPF !== 'Not found';
+  const hasDkimReal = mail.DKIM !== 'Not found' && mail.DKIM !== 'Not detected';
+  const hasDmarc = mail.DMARC !== 'Not found';
+  const hasRejectDmarc = /p\s*=\s*(reject|quarantine)/i.test(mail.DMARC);
+  mail.score = clamp((hasSpf ? 25 : 0) + (hasDkimReal ? 25 : 0) + (hasDmarc ? 20 : 0) + (hasRejectDmarc ? 20 : 0) + (mail.MTA_STS !== 'Not found' ? 5 : 0) + (mail.TLS_RPT !== 'Not found' ? 5 : 0), 0, 100);
 
   onProgress(74, 'Processing certificate & archive data…');
 
   // ─── Build WHOIS from real data or fallback ───
   const realWhois = whoisData && whoisData.domain;
   const whois = realWhois ? {
-    Registrar: whoisData.registrar?.name || whoisData.registrar || registrar,
-    'IANA ID': whoisData.registrar?.iana_id || String(80 + (seed % 900)),
-    Created: whoisData.created || whoisData.creation_date || `${createdYear}-0${(seed % 8) + 1}-14`,
-    Updated: whoisData.updated || whoisData.updated_date || `2026-0${(seed % 5) + 1}-22`,
-    Expires: whoisData.expires || whoisData.expiration_date || `${expiresYear}-0${(seed % 8) + 1}-14`,
-    Status: (Array.isArray(whoisData.status) ? whoisData.status.join(', ') : whoisData.status) || 'active',
-    DNSSEC: whoisData.dnssec || (seed % 2 === 0 ? 'signedDelegation' : 'unsigned'),
+    Registrar: whoisData.registrar?.name || whoisData.registrar || 'Not available',
+    'IANA ID': whoisData.registrar?.iana_id || 'Not available',
+    Created: whoisData.created || whoisData.creation_date || 'Not available',
+    Updated: whoisData.updated || whoisData.updated_date || 'Not available',
+    Expires: whoisData.expires || whoisData.expiration_date || 'Not available',
+    Status: (Array.isArray(whoisData.status) ? whoisData.status.join(', ') : whoisData.status) || 'Not available',
+    DNSSEC: whoisData.dnssec || 'Unknown',
     TLD: `.${tld}`,
     'Name servers': (whoisData.nameservers || whoisData.name_servers || []).join(', ') || dns.NS?.join(', ') || 'N/A',
     'Registrant country': whoisData.registrant?.country || whoisData.registrant_country || 'Redacted'
   } : {
-    Registrar: registrar,
-    'IANA ID': String(80 + (seed % 900)),
-    Created: `${createdYear}-0${(seed % 8) + 1}-14`,
-    Updated: `2026-0${(seed % 5) + 1}-22`,
-    Expires: `${expiresYear}-0${(seed % 8) + 1}-14`,
-    Status: seed % 2 === 0 ? 'active, clientTransferProhibited' : 'active',
-    DNSSEC: seed % 2 === 0 ? 'signedDelegation' : 'unsigned',
-    TLD: `.${tld}`
+    Registrar: 'Not available',
+    'IANA ID': 'Not available',
+    Created: 'Not available',
+    Updated: 'Not available',
+    Expires: 'Not available',
+    Status: 'Not available',
+    DNSSEC: dns.NS?.length ? 'Unknown' : 'Not available',
+    TLD: `.${tld}`,
+    'Name servers': dns.NS?.join(', ') || 'Not available',
+    'Registrant country': 'Not available',
+    'Data source': 'Unavailable'
   };
 
   // ─── Build server/geo from real IP data or fallback ───
@@ -569,17 +555,19 @@ async function buildReport(domain, onProgress = () => {}) {
     Network: ipGeoData.network || 'N/A',
     Latitude: String(ipGeoData.latitude || ''),
     Longitude: String(ipGeoData.longitude || ''),
-    Server: seed % 2 === 0 ? 'nginx' : 'cloudflare',
-    CDN: provider
+    Server: 'Not tested from browser',
+    CDN: 'Not detected',
+    'Data source': 'Real (ipapi.co)'
   } : {
-    ISP: `${provider}, Inc.`,
-    City: location[0],
-    Country: location[1],
-    'Country code': location[2],
-    Timezone: location[3],
-    IPv4: `104.21.${seed % 255}.${ipSuffix}`,
-    Server: seed % 2 === 0 ? 'nginx' : 'cloudflare',
-    CDN: provider
+    ISP: 'Not available',
+    City: 'Not available',
+    Country: 'Not available',
+    'Country code': 'Not available',
+    Timezone: 'Not available',
+    IPv4: primaryIp || 'Not resolved',
+    Server: 'Not tested from browser',
+    CDN: 'Not detected',
+    'Data source': 'Unavailable'
   };
 
   // ─── Build CT logs from real data or fallback ───
@@ -594,13 +582,13 @@ async function buildReport(domain, onProgress = () => {}) {
     'Known certificates': String(crtData.length),
     'Common names': [...new Set(crtData.slice(0, 10).map(c => c.common_name))].join(', ')
   } : {
-    'CT compliance': 'Compliant (SCTs embedded)',
-    'Log entries found': String(3 + (seed % 45)),
-    'Earliest entry': `${createdYear + 1}-03-${10 + (seed % 18)}`,
-    'Latest entry': '2026-05-28',
-    'Issuing CAs observed': seed % 2 === 0 ? "Let's Encrypt, Google Trust Services" : "Let's Encrypt",
-    'SCT sources': 'Embedded in certificate (2 SCTs)',
-    'Known certificates': String(5 + (seed % 30))
+    'CT compliance': 'Not available',
+    'Log entries found': '0',
+    'Earliest entry': 'Not available',
+    'Latest entry': 'Not available',
+    'Issuing CAs observed': 'Not available',
+    'Known certificates': '0',
+    'Data source': 'crt.sh unavailable or no entries found'
   };
 
   // ─── Build archive from real data or fallback ───
@@ -613,13 +601,14 @@ async function buildReport(domain, onProgress = () => {}) {
     'Wayback URL': `https://web.archive.org/web/*/${domain}`,
     'Latest snapshot': archiveData.closestSnapshot || 'N/A'
   } : {
-    'Total snapshots': String(archiveSnapshots),
-    'First archived': `${createdYear}-${String((seed % 11) + 1).padStart(2, '0')}-${String((seed % 27) + 1).padStart(2, '0')}`,
-    'Last archived': '2026-05-30',
-    'Archive frequency': archiveSnapshots > 2000 ? 'Very frequent (daily)' : archiveSnapshots > 500 ? 'Frequent (weekly)' : 'Moderate (monthly)',
+    'Total snapshots': 'Not available',
+    'First archived': 'Not available',
+    'Last archived': 'Not available',
+    'Archive frequency': 'Not available',
     'Wayback URL': `https://web.archive.org/web/*/${domain}`,
-    'Domain changes detected': String(2 + (seed % 15)),
-    'Average page size (historical)': `${(0.5 + (seed % 30) / 10).toFixed(1)} MB`
+    'Domain changes detected': 'Not tested',
+    'Average page size (historical)': 'Not tested',
+    'Data source': 'web.archive.org unavailable'
   };
 
   // ─── Build Observatory/headers from real data or fallback ───
@@ -642,11 +631,11 @@ async function buildReport(domain, onProgress = () => {}) {
 
   // ─── Build domain rank from real data or fallback ───
   const domainRank = {
-    'Tranco rank': trancoRank ? `#${trancoRank}` : (seed % 5 === 0 ? 'Not ranked' : `#${1000 + (seed % 999000)}`),
-    'Tranco data': trancoRank ? 'Real (tranco-list.eu)' : 'Estimated',
-    'Domain age': realWhois && whoisData.created ? `Since ${whoisData.created.split('T')[0]}` : `~${new Date().getFullYear() - createdYear} years`,
-    'Category': pick(['Technology', 'Business', 'Education', 'Media', 'E-commerce', 'SaaS'], seed, 3),
-    'Global traffic trend': seed % 3 === 0 ? 'Declining' : seed % 3 === 1 ? 'Stable' : 'Growing'
+    'Tranco rank': trancoRank ? `#${trancoRank}` : 'Not ranked or unavailable',
+    'Tranco data': trancoRank ? 'Real (tranco-list.eu)' : 'Unavailable',
+    'Domain age': realWhois && whoisData.created ? `Since ${whoisData.created.split('T')[0]}` : 'Not available',
+    'Category': 'Not classified',
+    'Global traffic trend': 'Not tested'
   };
 
   // ─── URLhaus threat data ───
@@ -657,16 +646,16 @@ async function buildReport(domain, onProgress = () => {}) {
     'Blocklist source': 'abuse.ch URLhaus (real)',
     Phishing: 'Check manually',
     'Threat tags': urlhausData.tags ? urlhausData.tags.join(', ') : 'None',
-    Firewall: seed % 2 === 0 ? 'CDN/WAF active' : 'Inconclusive'
+    Firewall: 'Not tested'
   } : {
-    'Block lists': seed % 7 === 0 ? '1 match' : 'No matches',
-    Malware: seed % 11 === 0 ? 'Review' : 'Clean',
-    Phishing: 'Not detected',
-    'Spam databases': seed % 8 === 0 ? '1 listing' : 'Clean',
-    Firewall: seed % 2 === 0 ? 'CDN/WAF active' : 'Inconclusive',
-    'Tor exit node': 'No',
-    'Known C2': 'Not associated',
-    'Abuse reports': seed % 9 === 0 ? '1 recent report' : 'None found'
+    'URLhaus status': 'Not available',
+    Malware: 'Not tested',
+    Phishing: 'Not tested',
+    'Spam databases': 'Not tested',
+    Firewall: 'Not tested from browser',
+    'Tor exit node': 'Not tested',
+    'Known C2': 'Not tested',
+    'Abuse reports': 'Not tested'
   };
 
   // ─── Network info from real geo or fallback ───
@@ -682,34 +671,34 @@ async function buildReport(domain, onProgress = () => {}) {
     'Timezone': ipGeoData.timezone,
     'Data source': 'Real (ipapi.co)'
   } : {
-    'ASN': `AS${13000 + (seed % 200000)}`,
-    'AS Name': `${provider.toUpperCase()}-AS`,
-    'AS Organization': `${provider}, Inc.`,
-    'Network block': `104.21.${seed % 255}.0/24`,
-    'RIR': pick(['ARIN', 'RIPE NCC', 'APNIC', 'LACNIC', 'AFRINIC'], seed, 6),
-    'BGP prefix': `104.21.${seed % 255}.0/20`,
-    'Peers observed': String(3 + (seed % 15)),
-    'Anycast': seed % 2 === 0 ? 'Yes (CDN)' : 'Not detected',
-    'Reverse DNS': `${domain}.cdn.${provider.toLowerCase().replace(/\s/g, '')}.net`
+    ASN: 'Not available',
+    'AS Name': 'Not available',
+    'AS Organization': 'Not available',
+    'Network block': 'Not available',
+    RIR: 'Not available',
+    'BGP prefix': 'Not available',
+    'Peers observed': 'Not tested',
+    Anycast: 'Not tested',
+    'Reverse DNS': 'Not tested',
+    'Data source': 'ipapi.co unavailable'
   };
 
   onProgress(82, 'Computing scores & risks…');
   const scores = {
-    performance: clamp(base - (seed % 13), 48, 98),
-    accessibility: clamp(base + 4 - (seed % 9), 55, 100),
-    bestPractices: clamp(base + (hasHsts ? 8 : -9), 45, 100),
-    seo: clamp(base + 3 - (seed % 7), 58, 100)
+    performance: null,
+    accessibility: null,
+    bestPractices: realObs ? clamp(Math.round((observatoryData.scan.score || 0) / 1.25), 0, 100) : null,
+    seo: null
   };
 
   const securityScore = realObs
     ? clamp(Math.round((observatoryData.scan.score || 0) / 1.25), 0, 100)
-    : clamp(62 + (hasHsts ? 10 : -12) + (hasStrictDmarc ? 8 : -10) + (hasDkim ? 6 : -7), 38, 98);
+    : null;
 
-  const dnsScore = clamp(78 + (seed % 19), 60, 100);
-  const mailScore = clamp(58 + (hasStrictDmarc ? 18 : 0) + (hasDkim ? 14 : 0), 42, 100);
-  const overall = Math.round(
-    (scores.performance + scores.accessibility + scores.bestPractices + scores.seo + securityScore + dnsScore + mailScore) / 7
-  );
+  const dnsScore = clamp((dns.A?.length ? 20 : 0) + (dns.NS?.length >= 2 ? 25 : 0) + (dns.MX?.length ? 15 : 0) + (dns.TXT?.length ? 15 : 0) + (dns.CAA?.length ? 10 : 0) + (whois.DNSSEC && whois.DNSSEC !== 'unsigned' && whois.DNSSEC !== 'Unknown' ? 15 : 0), 0, 100);
+  const mailScore = mail.score;
+  const availableScores = [securityScore, dnsScore, mailScore].filter((score) => typeof score === 'number');
+  const overall = availableScores.length ? Math.round(availableScores.reduce((sum, score) => sum + score, 0) / availableScores.length) : null;
 
   const risks = [
     realObs && observatoryData.scan.score < 50 && {
@@ -717,30 +706,20 @@ async function buildReport(domain, onProgress = () => {}) {
       title: 'Mozilla Observatory score is low',
       detail: `Score ${observatoryData.scan.score}/100 (grade ${observatoryData.scan.grade}). Address failed security tests.`
     },
-    !hasHsts && {
+    realObs && !realHeaders?.some(([name, pass]) => name === 'Strict-Transport-Security' && pass) && {
       level: 'High',
       title: 'HSTS is not enforced',
       detail: 'Enable Strict-Transport-Security with a long max-age and includeSubDomains.'
     },
-    !hasStrictDmarc && {
+    !hasRejectDmarc && {
       level: 'Medium',
       title: 'DMARC policy is permissive',
       detail: 'Move the policy to quarantine or reject after validating legitimate mail flow.'
     },
-    !hasDkim && {
+    !hasDkimReal && {
       level: 'Medium',
       title: 'DKIM selector not detected',
       detail: 'Publish DKIM selectors to improve deliverability and anti-spoofing posture.'
-    },
-    scores.performance < 75 && {
-      level: 'Medium',
-      title: 'Mobile performance needs attention',
-      detail: 'Optimize JavaScript, images, and critical rendering resources.'
-    },
-    !hasSecurityTxt && {
-      level: 'Low',
-      title: 'security.txt is missing',
-      detail: 'Publish /.well-known/security.txt with a security contact.'
     },
     urlhausData && urlhausData.query_status === 'ok' && {
       level: 'Critical',
@@ -754,12 +733,12 @@ async function buildReport(domain, onProgress = () => {}) {
   const endpointSurface = deriveEndpointSurface(domain, subdomains);
   const txtClassification = classifyTxtRecords(dns);
   const tech = {
-    CDN: provider,
-    Runtime: seed % 2 === 0 ? 'Node.js / Edge' : 'PHP / nginx',
-    Framework: seed % 3 === 0 ? 'Astro / static' : seed % 3 === 1 ? 'Likely Next.js' : 'Likely CMS',
-    Analytics: seed % 2 === 0 ? 'Google Tag / Plausible likely' : 'Inconclusive',
-    'Image CDN': seed % 4 === 0 ? 'Detected' : 'Inconclusive',
-    'WAF mode': seed % 2 === 0 ? 'Managed rules' : 'Inconclusive'
+    CDN: 'Not detected',
+    Runtime: 'Not tested',
+    Framework: 'Not tested',
+    Analytics: 'Not tested',
+    'Image CDN': 'Not tested',
+    'WAF mode': 'Not tested'
   };
 
   // Redirect chain
@@ -1057,59 +1036,56 @@ async function buildReport(domain, onProgress = () => {}) {
     txtClassification,
     whois,
     ssl: {
-      Valid: 'Yes',
-      Issuer: realCt && uniqueIssuers[0] ? uniqueIssuers[0] : (seed % 2 === 0 ? 'Google Trust Services' : "Let's Encrypt"),
-      Algorithm: 'ECDSA P-256',
-      'Minimum TLS': seed % 5 === 0 ? 'TLS 1.0 detected' : 'TLS 1.2',
+      Valid: realCt ? 'Observed in CT logs' : 'Not available from browser',
+      Issuer: realCt && uniqueIssuers[0] ? uniqueIssuers[0] : 'Not available',
+      Algorithm: 'Not available from CT logs',
+      'Minimum TLS': 'Not tested from browser',
       'Recommended TLS': 'TLS 1.3',
-      'Certificate expiry': realCt && crtData[0]?.not_after ? crtData[0].not_after.split('T')[0] : `2026-${String(7 + (seed % 4)).padStart(2, '0')}-05`,
+      'Certificate expiry': realCt && crtData[0]?.not_after ? crtData[0].not_after.split('T')[0] : 'Not available',
       SAN: realCt && crtData[0]?.name_value ? crtData[0].name_value.replace(/\n/g, ', ').slice(0, 120) : `DNS:${domain}, DNS:www.${domain}`,
       'Observatory grade': realObs ? observatoryData.scan.grade : 'N/A (not scanned)',
       'Observatory score': realObs ? `${observatoryData.scan.score}/100` : 'N/A',
-      Fingerprint: `${seed.toString(16).toUpperCase()}:A7:94:E5`,
-      'Data source': realCt ? 'Real (crt.sh)' : 'Estimated'
+      Fingerprint: 'Not available from CT logs',
+      'Data source': realCt ? 'Real (crt.sh)' : 'Unavailable'
     },
     headers: realHeaders || [
-      ['Strict-Transport-Security', hasHsts, hasHsts ? 'max-age=31536000; includeSubDomains' : 'Not found'],
-      ['Content-Security-Policy', seed % 3 !== 1, seed % 3 !== 1 ? "default-src 'self'" : 'Not found'],
-      ['X-Frame-Options', seed % 4 !== 1, seed % 4 !== 1 ? 'SAMEORIGIN' : 'Not found'],
-      ['Referrer-Policy', true, 'strict-origin-when-cross-origin'],
-      ['Permissions-Policy', seed % 2 === 0, seed % 2 === 0 ? 'camera=(), microphone=(), geolocation=()' : 'Partial'],
-      ['X-Content-Type-Options', true, 'nosniff'],
-      ['Cross-Origin-Opener-Policy', seed % 2 === 0, seed % 2 === 0 ? 'same-origin' : 'Not found'],
-      ['Cross-Origin-Resource-Policy', seed % 3 === 0, seed % 3 === 0 ? 'same-origin' : 'Not found'],
-      ['Cross-Origin-Embedder-Policy', seed % 3 === 0, seed % 3 === 0 ? 'require-corp' : 'Not found']
+      ['Strict-Transport-Security', false, 'Not tested - Mozilla Observatory unavailable'],
+      ['Content-Security-Policy', false, 'Not tested - Mozilla Observatory unavailable'],
+      ['X-Frame-Options', false, 'Not tested - Mozilla Observatory unavailable'],
+      ['Referrer-Policy', false, 'Not tested - Mozilla Observatory unavailable'],
+      ['Permissions-Policy', false, 'Not tested - Mozilla Observatory unavailable'],
+      ['X-Content-Type-Options', false, 'Not tested - Mozilla Observatory unavailable']
     ],
     threats,
     mail,
     crawler: {
       'Final URL': `https://${domain}/`,
-      'HTTP status': seed % 9 === 0 ? '302 -> 200' : '200',
-      Redirects: seed % 9 === 0 ? '1' : '0',
-      'Robots.txt': seed % 4 === 0 ? 'Restrictive' : 'Available',
-      Sitemap: seed % 3 === 0 ? 'Not found' : `https://${domain}/sitemap.xml`,
-      'Linked pages': String(24 + (seed % 180))
+      'HTTP status': 'Not tested from browser',
+      Redirects: 'Not tested from browser',
+      'Robots.txt': 'Not fetched',
+      Sitemap: 'Not fetched',
+      'Linked pages': 'Requires crawler backend'
     },
     server,
     ports: [
-      ['80', 'HTTP', 'Open', 'Redirects to HTTPS'],
-      ['443', 'HTTPS', 'Open', 'TLS enabled'],
-      ['25', 'SMTP', seed % 3 === 0 ? 'Filtered' : 'Closed', 'Expected for public web'],
-      ['22', 'SSH', seed % 4 === 0 ? 'Open' : 'Filtered', seed % 4 === 0 ? 'Restrict source IPs' : 'Not exposed'],
-      ['21', 'FTP', 'Closed', 'Not expected for modern web'],
-      ['53', 'DNS', seed % 3 === 0 ? 'Open' : 'Filtered', seed % 3 === 0 ? 'Authoritative DNS' : 'Not exposed'],
-      ['8080', 'HTTP Alt', seed % 5 === 0 ? 'Open' : 'Closed', seed % 5 === 0 ? 'Development port - review' : 'Not exposed'],
-      ['3306', 'MySQL', 'Closed', 'Not exposed (expected)'],
-      ['5432', 'PostgreSQL', 'Closed', 'Not exposed (expected)'],
-      ['6379', 'Redis', 'Closed', 'Not exposed (expected)'],
-      ['8443', 'HTTPS Alt', seed % 6 === 0 ? 'Open' : 'Closed', seed % 6 === 0 ? 'Alternative HTTPS' : 'Not exposed']
+      ['80', 'HTTP', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['443', 'HTTPS', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['25', 'SMTP', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['22', 'SSH', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['21', 'FTP', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['53', 'DNS', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['8080', 'HTTP Alt', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['3306', 'MySQL', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['5432', 'PostgreSQL', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['6379', 'Redis', 'Not tested', 'Port scanning requires backend infrastructure'],
+      ['8443', 'HTTPS Alt', 'Not tested', 'Port scanning requires backend infrastructure']
     ],
     extras: {
-      'Security.txt': hasSecurityTxt ? 'Published' : 'Not published',
-      Cookies: seed % 2 === 0 ? 'Secure, HttpOnly, SameSite' : 'SameSite partial',
-      'Social tags': seed % 3 === 0 ? 'Open Graph partial' : 'Open Graph and Twitter Cards',
-      Carbon: `${(0.22 + (seed % 40) / 100).toFixed(2)} g CO2 / visit`,
-      'Linked pages': String(24 + (seed % 180)),
+      'Security.txt': 'Not fetched',
+      Cookies: 'Not tested',
+      'Social tags': 'Not tested',
+      Carbon: 'Requires page weight measurement',
+      'Linked pages': 'Requires crawler backend',
       'TXT records': String(dns.TXT?.length || 0),
       'Root IPs': String((dns.A?.length || 0) + (dns.AAAA?.length || 0)),
       'Endpoint probes': String(endpointSurface.length)
@@ -1120,39 +1096,183 @@ async function buildReport(domain, onProgress = () => {}) {
       DNS: 'Real (Cloudflare DoH)',
       Subdomains: 'Real (Cloudflare DoH)',
       'Mail policies': 'Real (Cloudflare DoH)',
-      'IP Geolocation': ipGeoData ? 'Real (ipapi.co)' : 'Estimated',
-      WHOIS: realWhois ? 'Real (who-dat.as93.net)' : 'Estimated',
-      'Certificate Transparency': realCt ? 'Real (crt.sh)' : 'Estimated',
-      'Archive / Wayback': archiveData ? 'Real (web.archive.org)' : 'Estimated',
-      'Security Observatory': realObs ? 'Real (Mozilla Observatory)' : 'Estimated',
-      'Tranco Rank': trancoRank ? 'Real (tranco-list.eu)' : 'Estimated',
-      'Threat Intel': realThreat ? 'Real (abuse.ch URLhaus)' : 'Estimated'
+      'IP Geolocation': ipGeoData ? 'Real (ipapi.co)' : 'Unavailable',
+      WHOIS: realWhois ? 'Real (who-dat.as93.net)' : 'Unavailable',
+      'Certificate Transparency': realCt ? 'Real (crt.sh)' : 'Unavailable',
+      'Archive / Wayback': archiveData ? 'Real (web.archive.org)' : 'Unavailable',
+      'Security Observatory': realObs ? 'Real (Mozilla Observatory)' : 'Unavailable',
+      'Tranco Rank': trancoRank ? 'Real (tranco-list.eu)' : 'Unavailable',
+      'Threat Intel': realThreat ? 'Real (abuse.ch URLhaus)' : 'Unavailable',
+      'Ports': 'Requires backend scanner',
+      'Performance': 'Requires Lighthouse/backend',
+      'Accessibility': 'Requires Lighthouse/backend',
+      'Crawler': 'Requires backend crawler'
     },
     // New sections
-    redirectChain,
-    httpProtocols,
-    hstsPreload,
+    redirectChain: [
+      { url: `https://${domain}/`, status: 'Not tested', target: 'Requires backend HTTP client' }
+    ],
+    httpProtocols: {
+      'HTTP/1.1': 'Not tested from browser',
+      'HTTP/2': 'Not tested from browser',
+      'HTTP/3': 'Not tested from browser',
+      'ALPN negotiation': 'Requires backend TLS client',
+      'Alt-Svc header': 'Requires backend HTTP client'
+    },
+    hstsPreload: realHeaders ? {
+      'HSTS enabled': realHeaders.some(([name, pass]) => name === 'Strict-Transport-Security' && pass) ? 'Yes' : 'No',
+      'Max-age': realHeaders.find(([name]) => name === 'Strict-Transport-Security')?.[2] || 'Not found',
+      'includeSubDomains': 'Derived from Observatory header when available',
+      'preload directive': 'Not verified against Chrome preload list',
+      'Chrome preload list': 'Not tested',
+      'Eligible for preload': 'Requires hstspreload.org/API validation'
+    } : {
+      'HSTS enabled': 'Not tested',
+      'Max-age': 'Not tested',
+      'includeSubDomains': 'Not tested',
+      'preload directive': 'Not tested',
+      'Chrome preload list': 'Not tested',
+      'Eligible for preload': 'Requires backend/API validation'
+    },
     ctLogs,
-    dnssecValidation,
+    dnssecValidation: {
+      Status: whois.DNSSEC && whois.DNSSEC !== 'Unknown' && whois.DNSSEC !== 'Not available' ? whois.DNSSEC : 'Unknown',
+      'DS record': 'Not queried',
+      'DNSKEY algorithm': 'Not queried',
+      'DS digest': 'Not queried',
+      'Key tag': 'Not queried',
+      'Chain of trust': 'Requires DNSSEC validation API/backend',
+      'NSEC/NSEC3': 'Not queried'
+    },
     domainRank,
     archiveHistory,
-    socialTags,
-    sitemapAnalysis,
-    robotsAnalysis,
-    cookieAnalysis,
-    associatedDomains,
-    nsLocations,
-    wafDetection,
-    carbonDetail,
-    latencyRegions,
-    tlsCiphers,
-    serverFeatures,
-    performanceMetrics,
-    accessibilityAnalysis,
+    socialTags: {
+      'og:title': 'Not fetched',
+      'og:description': 'Not fetched',
+      'og:image': 'Not fetched',
+      'og:url': 'Not fetched',
+      'twitter:card': 'Not fetched',
+      'canonical URL': 'Not fetched',
+      'meta description': 'Not fetched',
+      'meta viewport': 'Not fetched',
+      favicon: 'Not fetched',
+      'manifest.json': 'Not fetched'
+    },
+    sitemapAnalysis: {
+      Status: 'Not fetched',
+      'URL tested': `https://${domain}/sitemap.xml`,
+      'Pages indexed': 'Requires crawler/backend',
+      Format: 'Not tested',
+      'Last modified': 'Not tested',
+      'Nested sitemaps': 'Not tested'
+    },
+    robotsAnalysis: {
+      Status: 'Not fetched',
+      'User-agent rules': 'Requires backend HTTP client',
+      'Disallow paths': 'Not tested',
+      'Allow paths': 'Not tested',
+      'Crawl-delay': 'Not tested',
+      'Sitemap reference': 'Not tested'
+    },
+    cookieAnalysis: {
+      'Total cookies detected': 'Not tested',
+      'Session cookies': 'Not tested',
+      'Persistent cookies': 'Not tested',
+      'Third-party cookies': 'Not tested',
+      'Secure flag': 'Requires browser automation/backend',
+      'HttpOnly flag': 'Requires browser automation/backend',
+      'SameSite attribute': 'Requires browser automation/backend',
+      'Cookie consent': 'Not tested'
+    },
+    associatedDomains: [
+      { domain: `*.${domain}`, registered: false, sameOwner: 'Not tested - requires registry lookups per TLD' }
+    ],
+    nsLocations: (dns.NS || []).map((ns) => ({ ns, location: 'Not geolocated', ipv4: 'Not resolved' })),
+    wafDetection: {
+      'WAF detected': 'Not tested',
+      Provider: 'Requires HTTP fingerprinting/backend',
+      Evidence: 'Not collected',
+      'DDoS protection': 'Not tested',
+      'Bot management': 'Not tested',
+      'Rate limiting': 'Not tested',
+      'IP reputation filtering': 'Not tested'
+    },
+    carbonDetail: {
+      'CO2 per visit': 'Not calculated',
+      'Page weight': 'Requires page fetch/Lighthouse',
+      'Energy per visit': 'Requires page weight',
+      'Cleaner than': 'Not available',
+      'Green hosting': 'Not tested',
+      'Monthly CO2 (10K visits)': 'Not calculated',
+      'Annual CO2 (10K visits/mo)': 'Not calculated'
+    },
+    latencyRegions: [
+      { region: 'Browser origin', latency: null }
+    ],
+    tlsCiphers: {
+      'TLS 1.3 ciphers': 'Not tested from browser',
+      'TLS 1.2 ciphers': 'Not tested from browser',
+      'Forward secrecy': 'Requires backend TLS scanner',
+      'Key exchange': 'Requires backend TLS scanner',
+      'Cipher strength': 'Requires backend TLS scanner',
+      'SSL Labs grade': 'Not tested',
+      'OCSP stapling': 'Requires backend TLS scanner',
+      'Certificate chain': realCt ? 'CT entries observed, chain not validated' : 'Not tested'
+    },
+    serverFeatures: {
+      Compression: 'Not tested',
+      'Keep-Alive': 'Not tested',
+      'Content-Encoding': 'Not tested',
+      'Transfer-Encoding': 'Not tested',
+      'ETag support': 'Not tested',
+      'Cache-Control': 'Not tested',
+      'X-Powered-By': 'Not tested',
+      'Server timing': 'Not tested',
+      'Cross-Origin headers': realHeaders ? 'See HTTP security headers' : 'Not tested'
+    },
+    performanceMetrics: {
+      'Largest Contentful Paint': 'Requires Lighthouse/backend',
+      'First Input Delay': 'Requires Lighthouse/backend',
+      'Cumulative Layout Shift': 'Requires Lighthouse/backend',
+      'First Contentful Paint': 'Requires Lighthouse/backend',
+      'Time to First Byte': 'Requires backend HTTP client',
+      'Total Blocking Time': 'Requires Lighthouse/backend',
+      'Speed Index': 'Requires Lighthouse/backend',
+      Interactive: 'Requires Lighthouse/backend',
+      'DOM size': 'Requires browser automation',
+      Requests: 'Requires browser automation',
+      'Transfer size': 'Requires browser automation'
+    },
+    accessibilityAnalysis: {
+      'ARIA landmarks': 'Requires accessibility audit',
+      'Alt text coverage': 'Requires accessibility audit',
+      'Color contrast': 'Requires accessibility audit',
+      'Heading hierarchy': 'Requires accessibility audit',
+      'Form labels': 'Requires accessibility audit',
+      'Keyboard navigation': 'Requires accessibility audit',
+      'Skip link': 'Requires accessibility audit',
+      'Language declared': 'Requires accessibility audit',
+      'Tab order': 'Requires accessibility audit',
+      'WCAG level': 'Requires accessibility audit'
+    },
     networkInfo,
-    linkAnalysis,
-    securityTxtDetail,
-    dnsPropagation
+    linkAnalysis: {
+      'Internal links': 'Requires crawler/backend',
+      'External links': 'Requires crawler/backend',
+      'Broken links detected': 'Requires crawler/backend',
+      'Nofollow links': 'Requires crawler/backend',
+      'JavaScript links': 'Requires browser automation',
+      'Anchor distribution': 'Requires crawler/backend',
+      'Outbound domains': 'Requires crawler/backend'
+    },
+    securityTxtDetail: {
+      Status: 'Not fetched',
+      Location: `https://${domain}/.well-known/security.txt`,
+      Recommendation: 'Fetch with a backend or CORS-capable proxy to verify security.txt'
+    },
+    dnsPropagation: [
+      { server: 'Cloudflare DoH', location: 'Global', status: dns.A?.length || dns.AAAA?.length ? 'Resolved' : 'No address records', ip: dns.A?.[0] || dns.AAAA?.[0] || 'Not resolved' }
+    ]
   };
 
   onProgress(100, 'Report ready');
@@ -1179,7 +1299,7 @@ function renderHistory() {
     ? items
         .map(
           (domain) =>
-            `<button class="rounded-full border border-line bg-field px-3 py-1 text-xs font-bold text-muted hover:border-yellow-300 hover:text-ink" type="button" data-domain="${domain}">${domain}</button>`
+            `<button class="rounded-full border border-line bg-field px-3 py-1 text-xs font-bold text-muted transition hover:bg-[color:var(--accent-dim)] hover:border-[color:var(--accent-border)] hover:text-[color:var(--accent-text)]" type="button" data-domain="${domain}">${domain}</button>`
         )
         .join('')
     : '<p class="text-xs text-muted">No saved targets</p>';
@@ -1199,6 +1319,9 @@ function pairGrid(data) {
 }
 
 function renderScoreCard(label, score) {
+  const hasScore = typeof score === 'number' && !Number.isNaN(score);
+  const displayScore = hasScore ? score : 'N/A';
+  const width = hasScore ? score : 0;
   return `
     <article class="metric-card">
       <div class="flex items-center justify-between gap-3">
@@ -1206,11 +1329,11 @@ function renderScoreCard(label, score) {
         <span class="status-pill ${scoreClass(score)}">${scoreLabel(score)}</span>
       </div>
       <div class="mt-3 flex items-end justify-between gap-3">
-        <p class="text-4xl font-black text-ink">${score}</p>
+        <p class="text-4xl font-black text-ink">${displayScore}</p>
         <p class="pb-1 text-[10px] font-black uppercase text-muted">score</p>
       </div>
-      <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-300/40">
-        <div class="h-full rounded-full bg-[color:var(--green-hard)] dark:bg-yellow-300" style="width: ${score}%"></div>
+      <div class="mt-3 h-1.5 overflow-hidden rounded-full" style="background:var(--line)">
+        <div class="h-full rounded-full transition-all" style="width:${width}%;background:var(--accent)"></div>
       </div>
     </article>
   `;
@@ -1223,8 +1346,8 @@ function renderReport(data) {
   reportNav.classList.remove('hidden');
 
   qs('#report-domain').textContent = data.domain;
-  qs('#overall-score').textContent = String(data.overall);
-  qs('.score-ring').style.setProperty('--score', data.overall);
+  qs('#overall-score').textContent = data.overall == null ? 'N/A' : String(data.overall);
+  qs('.score-ring').style.setProperty('--score', data.overall == null ? 0 : data.overall);
   qs('#overall-status').className = `status-pill ${scoreClass(data.overall)}`;
   qs('#overall-status').textContent = scoreLabel(data.overall);
 
@@ -1322,7 +1445,7 @@ function renderReport(data) {
         <article class="data-card">
           <div class="flex items-start justify-between gap-2">
             <p class="text-xs font-black text-ink">${endpoint.label}</p>
-            <span class="status-pill ${endpoint.status === 'Likely reachable' ? 'status-good' : 'status-warn'}">${endpoint.status}</span>
+            <span class="status-pill ${endpoint.status === 'DNS candidate' ? 'status-good' : 'status-warn'}">${endpoint.status}</span>
           </div>
           <p class="code-line mt-2">${endpoint.url}</p>
         </article>
@@ -1380,10 +1503,10 @@ function renderReport(data) {
         <div>
           <div class="flex items-center justify-between gap-3">
             <p class="text-sm font-semibold text-ink">${label}</p>
-            <p class="text-sm font-semibold text-ink">${score}</p>
+            <p class="text-sm font-semibold text-ink">${typeof score === 'number' ? score : 'N/A'}</p>
           </div>
-          <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-300/40">
-            <div class="h-full rounded-full bg-[color:var(--green-hard)] dark:bg-yellow-300" style="width: ${score}%"></div>
+          <div class="mt-2 h-1.5 overflow-hidden rounded-full" style="background:var(--line)">
+            <div class="h-full rounded-full" style="width:${typeof score === 'number' ? score : 0}%;background:var(--accent)"></div>
           </div>
         </div>
       `
@@ -1556,15 +1679,18 @@ function renderReport(data) {
   // Global Latency
   qs('#latency-grid').innerHTML = data.latencyRegions
     .map(
-      (item) => `
-        <article class="metric-card">
-          <p class="label">${item.region}</p>
-          <p class="text-2xl font-black text-ink">${item.latency}<span class="text-xs font-bold text-muted">ms</span></p>
-          <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-300/40">
-            <div class="h-full rounded-full ${item.latency < 50 ? 'bg-green-500' : item.latency < 150 ? 'bg-yellow-400' : 'bg-red-400'}" style="width: ${Math.min(100, item.latency / 3)}%"></div>
-          </div>
-        </article>
-      `
+      (item) => {
+        const hasLatency = typeof item.latency === 'number';
+        return `
+          <article class="metric-card">
+            <p class="label">${item.region}</p>
+            <p class="text-2xl font-black text-ink">${hasLatency ? item.latency : 'N/A'}${hasLatency ? '<span class="text-xs font-bold text-muted">ms</span>' : ''}</p>
+            <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-300/40">
+              <div class="h-full rounded-full" style="width:${hasLatency ? Math.min(100, item.latency / 3) : 0}%;background:${hasLatency && item.latency < 50 ? 'var(--accent)' : hasLatency && item.latency < 150 ? 'var(--warn)' : 'var(--bad)'}"></div>
+            </div>
+          </article>
+        `;
+      }
     )
     .join('');
 
@@ -1605,7 +1731,7 @@ function renderReport(data) {
         <article class="data-card">
           <div class="flex items-center justify-between gap-2">
             <p class="text-xs font-black text-ink">${item.domain}</p>
-            <span class="status-pill ${item.registered ? 'status-warn' : 'status-good'}">${item.registered ? 'Registered' : 'Available'}</span>
+            <span class="status-pill ${item.registered ? 'status-warn' : 'status-info'}">${item.registered ? 'Registered' : 'Not tested'}</span>
           </div>
           ${item.registered ? `<p class="mt-1 text-xs text-muted">Same owner: ${item.sameOwner}</p>` : ''}
         </article>
@@ -1646,11 +1772,12 @@ function renderReport(data) {
   qs('#data-sources-grid').innerHTML = Object.entries(data.dataSourcesUsed)
     .map(([label, value]) => {
       const isReal = value.startsWith('Real');
+      const isUnavailable = value === 'Unavailable' || value.startsWith('Requires');
       return `
         <article class="data-card">
           <div class="flex items-center justify-between gap-2">
             <p class="label">${label}</p>
-            <span class="status-pill ${isReal ? 'status-good' : 'status-warn'}">${isReal ? 'Live' : 'Estimated'}</span>
+            <span class="status-pill ${isReal ? 'status-good' : isUnavailable ? 'status-info' : 'status-warn'}">${isReal ? 'Live' : isUnavailable ? 'Not tested' : 'Derived'}</span>
           </div>
           <p class="value mt-1 text-[11px]">${value}</p>
         </article>
@@ -1677,15 +1804,25 @@ async function run(domain) {
   showLoading();
 
   try {
-    const report = await buildReport(normalized, setProgress);
-    hideLoading();
+    setProgress(20, 'Collecting data…');
+    const response = await fetch('/api/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domain: normalized })
+    });
+    setProgress(78, 'Processing live measurements…');
+    const report = await response.json();
+    if (!response.ok) {
+      throw new Error(report.error || 'Domain analysis failed');
+    }
+    setProgress(100, 'Rendering report…');
     renderReport(report);
   } catch (e) {
-    hideLoading();
-    console.error('buildReport error:', e);
-    error.textContent = 'Analysis failed — check the console for details.';
+    console.error('analyze API error:', e);
+    error.textContent = e instanceof Error ? e.message : 'Analysis failed. Check the console for details.';
     error.classList.remove('hidden');
   } finally {
+    hideLoading();
     submitButton.disabled = false;
     submitButton.textContent = 'Analyze';
   }
