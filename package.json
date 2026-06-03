@@ -7,16 +7,21 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "preview": "astro preview"
+    "preview": "astro preview",
+    "cf:build": "astro build",
+    "cf:deploy": "wrangler pages deploy dist"
   },
   "dependencies": {
     "@astrojs/check": "^0.9.9",
+    "@astrojs/cloudflare": "^13.6.1",
     "astro": "^6.4.2",
     "typescript": "^5.6.3"
   },
   "devDependencies": {
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.49",
-    "tailwindcss": "^3.4.17"
+    "tailwindcss": "^3.4.17",
+    "workerd": "^1.20260601.1",
+    "wrangler": "^4.97.0"
   }
 }
