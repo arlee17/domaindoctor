@@ -31,6 +31,7 @@ const subdomainPrefixes = [
   'mta-sts'
 ];
 
+
 type DnsType = (typeof dnsTypes)[number];
 type DnsRecords = Record<DnsType, string[]>;
 
