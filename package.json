@@ -9,7 +9,7 @@
     "build": "astro build",
     "preview": "astro preview",
     "cf:build": "astro build",
-    "cf:deploy": "wrangler pages deploy dist"
+    "cf:deploy": "wrangler deploy"
   },
   "dependencies": {
     "@astrojs/check": "^0.9.9",
