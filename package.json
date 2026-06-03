@@ -7,13 +7,10 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "preview": "astro preview",
-    "cf:build": "astro build",
-    "cf:deploy": "wrangler pages deploy dist"
+    "preview": "astro preview"
   },
   "dependencies": {
     "@astrojs/check": "^0.9.9",
-    "@astrojs/cloudflare": "^13.6.0",
     "astro": "^6.4.2",
     "typescript": "^5.6.3"
   },
