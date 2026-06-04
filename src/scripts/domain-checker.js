@@ -1318,14 +1318,21 @@ function pairGrid(data) {
     .join('');
 }
 
-function renderScoreCard(label, score) {
+function formatStrategyScore(score) {
+  return typeof score === 'number' && !Number.isNaN(score) ? score : 'N/A';
+}
+
+function renderScoreCard(label, strategy, score) {
   const hasScore = typeof score === 'number' && !Number.isNaN(score);
   const displayScore = hasScore ? score : 'N/A';
   const width = hasScore ? score : 0;
   return `
     <article class="metric-card">
       <div class="flex items-center justify-between gap-3">
-        <h3 class="text-xs font-black uppercase text-ink">${label}</h3>
+        <div class="min-w-0">
+          <h3 class="text-xs font-black uppercase text-ink">${label}</h3>
+          <p class="mt-1 text-[10px] font-black uppercase text-muted">${strategy}</p>
+        </div>
         <span class="status-pill ${scoreClass(score)}">${scoreLabel(score)}</span>
       </div>
       <div class="mt-3 flex items-end justify-between gap-3">
@@ -1359,10 +1366,14 @@ function renderReport(data) {
   });
 
   qs('#score-cards').innerHTML = [
-    renderScoreCard('Performance', data.scores.performance),
-    renderScoreCard('Accessibility', data.scores.accessibility),
-    renderScoreCard('Best practices', data.scores.bestPractices),
-    renderScoreCard('SEO', data.scores.seo)
+    renderScoreCard('Performance', 'Mobile', data.scoresByStrategy?.mobile?.performance ?? data.scores.performance),
+    renderScoreCard('Performance', 'Desktop', data.scoresByStrategy?.desktop?.performance),
+    renderScoreCard('Accessibility', 'Mobile', data.scoresByStrategy?.mobile?.accessibility ?? data.scores.accessibility),
+    renderScoreCard('Accessibility', 'Desktop', data.scoresByStrategy?.desktop?.accessibility),
+    renderScoreCard('Best practices', 'Mobile', data.scoresByStrategy?.mobile?.bestPractices ?? data.scores.bestPractices),
+    renderScoreCard('Best practices', 'Desktop', data.scoresByStrategy?.desktop?.bestPractices),
+    renderScoreCard('SEO', 'Mobile', data.scoresByStrategy?.mobile?.seo ?? data.scores.seo),
+    renderScoreCard('SEO', 'Desktop', data.scoresByStrategy?.desktop?.seo)
   ].join('');
 
   qs('#risk-count').className = `status-pill ${data.risks.length ? 'status-warn' : 'status-good'}`;
@@ -1492,19 +1503,20 @@ function renderReport(data) {
     )
     .join('');
 
-  qs('#quality-bars').innerHTML = Object.entries({
-    Performance: data.scores.performance,
-    Accessibility: data.scores.accessibility,
-    'Best practices': data.scores.bestPractices,
-    SEO: data.scores.seo
-  })
+  qs('#quality-bars').innerHTML = [
+    ['Performance', data.scores.performance, data.scoresByStrategy?.mobile?.performance, data.scoresByStrategy?.desktop?.performance],
+    ['Accessibility', data.scores.accessibility, data.scoresByStrategy?.mobile?.accessibility, data.scoresByStrategy?.desktop?.accessibility],
+    ['Best practices', data.scores.bestPractices, data.scoresByStrategy?.mobile?.bestPractices, data.scoresByStrategy?.desktop?.bestPractices],
+    ['SEO', data.scores.seo, data.scoresByStrategy?.mobile?.seo, data.scoresByStrategy?.desktop?.seo]
+  ]
     .map(
-      ([label, score]) => `
+      ([label, score, mobile, desktop]) => `
         <div>
           <div class="flex items-center justify-between gap-3">
             <p class="text-sm font-semibold text-ink">${label}</p>
             <p class="text-sm font-semibold text-ink">${typeof score === 'number' ? score : 'N/A'}</p>
           </div>
+          <p class="mt-1 text-[10px] font-bold uppercase text-muted">Mobile ${formatStrategyScore(mobile)} · Desktop ${formatStrategyScore(desktop)}</p>
           <div class="mt-2 h-1.5 overflow-hidden rounded-full" style="background:var(--line)">
             <div class="h-full rounded-full" style="width:${typeof score === 'number' ? score : 0}%;background:var(--accent)"></div>
           </div>
