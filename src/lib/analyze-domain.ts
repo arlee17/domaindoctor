@@ -237,7 +237,17 @@ async function getObservatory(domain: string) {
   return { scan, tests: isApiError(tests) ? null : tests };
 }
 
-async function getPageSpeed(domain: string, strategy: 'mobile' | 'desktop', apiKey?: string) {
+function pageSpeedTimeout(env: Record<string, string | undefined>) {
+  const configured = Number.parseInt(env.PAGESPEED_TIMEOUT_MS || '', 10);
+  return Number.isFinite(configured) ? clamp(configured, 20000, 85000) : 70000;
+}
+
+async function getPageSpeed(
+  domain: string,
+  strategy: 'mobile' | 'desktop',
+  apiKey?: string,
+  options: { allowLive?: boolean; timeoutMs?: number } = {}
+) {
   if (!apiKey) {
     return {
       error: 'PAGESPEED_API_KEY is not configured. Lighthouse requires a Google PageSpeed API key to avoid the anonymous shared quota.',
@@ -253,6 +263,10 @@ async function getPageSpeed(domain: string, strategy: 'mobile' | 'desktop', apiK
     url.searchParams.append('category', category);
   });
   url.searchParams.set('key', apiKey);
+  url.searchParams.set(
+    'fields',
+    'lighthouseResult(categories,audits),loadingExperience(metrics),originLoadingExperience(metrics)'
+  );
 
   const cacheKey = new Request(`https://domaindoctor.cache/pagespeed/${strategy}/${domain}`);
   const workerCaches = (globalThis as typeof globalThis & { caches?: { default?: Cache } }).caches;
@@ -264,10 +278,24 @@ async function getPageSpeed(domain: string, strategy: 'mobile' | 'desktop', apiK
     } catch {}
   }
 
+  if (options.allowLive === false) {
+    return {
+      error: 'Skipped live desktop audit to keep the Worker request under the timeout budget. Set PAGESPEED_RUN_DESKTOP=true to run it live.',
+      strategy,
+      skipped: true
+    };
+  }
+
   const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), 95000);
+  const timeoutMs = options.timeoutMs || 70000;
+  const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url.toString(), { signal: controller.signal });
+    const response = await fetch(url.toString(), {
+      signal: controller.signal,
+      headers: {
+        accept: 'application/json'
+      }
+    });
     if (!response.ok) {
       let message = `${response.status} ${response.statusText}`;
       try {
@@ -290,8 +318,14 @@ async function getPageSpeed(domain: string, strategy: 'mobile' | 'desktop', apiK
       )
       .catch(() => undefined);
     return { data, strategy, cached: false };
-  } catch {
-    return { error: 'PageSpeed request timed out or failed', strategy };
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.name === 'AbortError'
+          ? `PageSpeed ${strategy} audit exceeded ${Math.round(timeoutMs / 1000)}s timeout budget`
+          : `${error.name}: ${error.message}`
+        : 'PageSpeed request failed';
+    return { error: message, strategy };
   } finally {
     clearTimeout(id);
   }
@@ -580,6 +614,8 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     throw new Error('Invalid domain');
   }
 
+  const pageSpeedTimeoutMs = pageSpeedTimeout(env);
+  const runDesktopPageSpeed = env.PAGESPEED_RUN_DESKTOP === 'true';
   const dns = await getDnsRecords(domain);
   const primaryIp = dns.A[0] || null;
   const [
@@ -608,8 +644,11 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     getArchiveData(domain),
     getUrlhaus(domain),
     getObservatory(domain),
-    getPageSpeed(domain, 'mobile', env.PAGESPEED_API_KEY),
-    getPageSpeed(domain, 'desktop', env.PAGESPEED_API_KEY),
+    getPageSpeed(domain, 'mobile', env.PAGESPEED_API_KEY, { timeoutMs: pageSpeedTimeoutMs }),
+    getPageSpeed(domain, 'desktop', env.PAGESPEED_API_KEY, {
+      allowLive: runDesktopPageSpeed,
+      timeoutMs: pageSpeedTimeoutMs
+    }),
     getHttpSurface(domain),
     getTrancoRank(domain),
     getSslLabs(domain),
@@ -939,6 +978,8 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
       'PageSpeed mobile': psiMobile?.data ? (psiMobile.cached ? 'Fetched from cache' : 'Fetched live') : psiMobile?.error,
       'PageSpeed desktop': psiDesktop?.data ? (psiDesktop.cached ? 'Fetched from cache' : 'Fetched live') : psiDesktop?.error,
       'API key configured': env.PAGESPEED_API_KEY ? 'Yes' : 'No',
+      'Desktop live audit enabled': runDesktopPageSpeed ? 'Yes' : 'No',
+      'PageSpeed timeout budget': `${Math.round(pageSpeedTimeoutMs / 1000)}s`,
       'Field LCP': cruxMetric(psi, 'LARGEST_CONTENTFUL_PAINT_MS'),
       'Field CLS': cruxMetric(psi, 'CUMULATIVE_LAYOUT_SHIFT_SCORE'),
       'Field FCP': cruxMetric(psi, 'FIRST_CONTENTFUL_PAINT_MS'),
