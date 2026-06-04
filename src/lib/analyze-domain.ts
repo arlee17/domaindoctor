@@ -1,3 +1,5 @@
+import { connect } from 'cloudflare:sockets';
+
 const dnsTypes = ['A', 'AAAA', 'NS', 'MX', 'TXT', 'SOA', 'CNAME', 'SRV', 'CAA'] as const;
 const subdomainPrefixes = [
   'www',
@@ -34,6 +36,12 @@ const subdomainPrefixes = [
 
 type DnsType = (typeof dnsTypes)[number];
 type DnsRecords = Record<DnsType, string[]>;
+type TcpPortProbe = {
+  port: number;
+  service: string;
+  status: 'Open' | 'Closed' | 'Blocked' | 'Timeout' | 'Unknown';
+  note: string;
+};
 
 const emptyDns = (): DnsRecords =>
   Object.fromEntries(dnsTypes.map((type) => [type, []])) as DnsRecords;
@@ -363,6 +371,90 @@ async function getSslLabs(domain: string) {
   return isApiError(data) ? null : data;
 }
 
+const defaultTcpPorts = [
+  [80, 'HTTP'],
+  [443, 'HTTPS'],
+  [22, 'SSH'],
+  [21, 'FTP'],
+  [3306, 'MySQL'],
+  [5432, 'PostgreSQL'],
+  [6379, 'Redis'],
+  [8080, 'HTTP alternate'],
+  [8443, 'HTTPS alternate']
+] as const;
+
+function parsePortList(value: string | undefined, limit: number) {
+  const selected = value
+    ? value
+        .split(',')
+        .map((port) => Number.parseInt(port.trim(), 10))
+        .filter((port) => Number.isInteger(port) && port > 0 && port <= 65535 && port !== 25)
+    : defaultTcpPorts.map(([port]) => port);
+  return [...new Set(selected)].slice(0, limit);
+}
+
+function portService(port: number) {
+  return defaultTcpPorts.find(([knownPort]) => knownPort === port)?.[1] || 'TCP';
+}
+
+async function probeTcpPort(domain: string, port: number, timeoutMs: number): Promise<TcpPortProbe> {
+  let socket: ReturnType<typeof connect> | null = null;
+  try {
+    socket = connect(
+      { hostname: domain, port },
+      { secureTransport: port === 443 || port === 8443 ? 'on' : 'off' }
+    );
+    await Promise.race([
+      socket.opened,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs))
+    ]);
+    await socket.close().catch(() => undefined);
+    return {
+      port,
+      service: portService(port),
+      status: 'Open',
+      note: 'TCP connection opened from a Cloudflare Worker'
+    };
+  } catch (error) {
+    await socket?.close().catch(() => undefined);
+    const message = error instanceof Error ? error.message : String(error || '');
+    const isBlocked = /disallowed|prohibited|cloudflare|loop|proxy request failed/i.test(message);
+    const isTimeout = /timeout/i.test(message);
+    return {
+      port,
+      service: portService(port),
+      status: isBlocked ? 'Blocked' : isTimeout ? 'Timeout' : 'Closed',
+      note: isBlocked
+        ? 'Blocked by Workers TCP socket policy or target network'
+        : isTimeout
+          ? `No TCP response within ${timeoutMs}ms`
+          : `TCP connect failed${message ? `: ${message}` : ''}`
+    };
+  }
+}
+
+async function scanTcpPorts(domain: string, env: Record<string, string | undefined>) {
+  const enabled = env.WORKER_TCP_SCAN !== 'false';
+  const limit = envNumber(env.TCP_SCAN_LIMIT, 6, 0, 12);
+  const timeoutMs = envNumber(env.TCP_SCAN_TIMEOUT_MS, 1200, 300, 5000);
+  const ports = parsePortList(env.TCP_SCAN_PORTS, limit);
+
+  if (!enabled || ports.length === 0) {
+    return {
+      enabled,
+      timeoutMs,
+      ports,
+      results: [] as TcpPortProbe[]
+    };
+  }
+
+  const results: TcpPortProbe[] = [];
+  for (const port of ports) {
+    results.push(await probeTcpPort(domain, port, timeoutMs));
+  }
+  return { enabled, timeoutMs, ports, results };
+}
+
 async function getRobots(domain: string) {
   return fetchText(`https://${domain}/robots.txt`, {}, 8000);
 }
@@ -654,6 +746,7 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     robots,
     sitemap,
     securityTxt,
+    tcpScan,
     dsRecords,
     dnskeyRecords
   ] = await Promise.all([
@@ -666,10 +759,11 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     analysisDepth === 'full' ? getObservatory(domain) : Promise.resolve({ scan: null, tests: null }),
     getHttpSurface(domain),
     getTrancoRank(domain),
-    analysisDepth === 'full' ? getSslLabs(domain) : Promise.resolve(null),
+    getSslLabs(domain),
     getRobots(domain),
     getSitemap(domain),
     getSecurityTxt(domain),
+    scanTcpPorts(domain, env),
     queryDns(domain, 'DS'),
     queryDns(domain, 'DNSKEY')
   ]);
@@ -795,13 +889,12 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
       'Linked pages': html ? (html.match(/<a\s/gi) || []).length : 'Not available'
     }),
     server,
-    ports: [
-      ['80', 'HTTP', 'Not scanned', 'Cloudflare Workers cannot perform raw TCP port scans'],
-      ['443', 'HTTPS', http ? 'HTTP fetch OK' : 'Fetch failed', 'Validated via HTTPS fetch only'],
-      ['25', 'SMTP', 'Not scanned', 'Requires dedicated backend scanner'],
-      ['22', 'SSH', 'Not scanned', 'Requires dedicated backend scanner'],
-      ['53', 'DNS', dns.NS.length ? 'NS records found' : 'No NS records', 'DNS records only, not a port scan']
-    ],
+    ports: tcpScan.results.length
+      ? tcpScan.results.map((result) => [String(result.port), result.service, result.status, result.note])
+      : [
+          ['TCP scan', 'Worker', tcpScan.enabled ? 'No ports configured' : 'Disabled', 'Set WORKER_TCP_SCAN=true and TCP_SCAN_PORTS to enable lightweight TCP probing'],
+          ['53', 'DNS', dns.NS.length ? 'NS records found' : 'No NS records', 'DNS records only, not a TCP port scan']
+        ],
     extras: pair({
       'Security.txt': 'See Security.txt section',
       Cookies: 'See Cookies section',
@@ -834,6 +927,7 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
       'Subdomain probe limit': String(subdomainProbeLimit),
       'Subdomain AAAA probes': includeSubdomainAAAA ? 'Enabled' : 'Disabled',
       'DKIM selectors checked': dkimSelectors.join(', ') || 'None',
+      'TCP port scan': tcpScan.enabled ? `Enabled (${tcpScan.results.length} port(s), ${tcpScan.timeoutMs}ms timeout)` : 'Disabled',
       DNS: 'Real (Cloudflare DoH)',
       Subdomains: 'Real (Cloudflare DoH)',
       'Mail policies': 'Real (Cloudflare DoH)',
@@ -965,6 +1059,9 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     }),
     latencyRegions: [{ region: 'Cloudflare Worker -> origin', latency: http?.durationMs ?? null }],
     tlsCiphers: pair({
+      'TLS source': sslLabs ? 'SSL Labs cached scan' : 'Unavailable',
+      'SSL Labs status': sslLabs?.status,
+      'Endpoint IP': sslEndpoint?.ipAddress,
       'TLS 1.3 ciphers': sslDetails?.suites?.list?.filter((suite: any) => suite.protocol === 772).map((suite: any) => suite.name).slice(0, 8).join(', '),
       'TLS 1.2 ciphers': sslDetails?.suites?.list?.filter((suite: any) => suite.protocol === 771).map((suite: any) => suite.name).slice(0, 8).join(', '),
       'Forward secrecy': sslDetails?.forwardSecrecy ? 'Supported' : 'Not confirmed',
