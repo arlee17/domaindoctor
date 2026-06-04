@@ -1,5 +1,3 @@
-import { connect } from 'cloudflare:sockets';
-
 const dnsTypes = ['A', 'AAAA', 'NS', 'MX', 'TXT', 'SOA', 'CNAME', 'SRV', 'CAA'] as const;
 const subdomainPrefixes = [
   'www',
@@ -398,8 +396,9 @@ function portService(port: number) {
 }
 
 async function probeTcpPort(domain: string, port: number, timeoutMs: number): Promise<TcpPortProbe> {
-  let socket: ReturnType<typeof connect> | null = null;
+  let socket: { opened: Promise<unknown>; close: () => Promise<void> } | null = null;
   try {
+    const { connect } = await import('cloudflare:sockets');
     socket = connect(
       { hostname: domain, port },
       { secureTransport: port === 443 || port === 8443 ? 'on' : 'off' }
@@ -434,7 +433,7 @@ async function probeTcpPort(domain: string, port: number, timeoutMs: number): Pr
 }
 
 async function scanTcpPorts(domain: string, env: Record<string, string | undefined>) {
-  const enabled = env.WORKER_TCP_SCAN !== 'false';
+  const enabled = env.WORKER_TCP_SCAN === 'true';
   const limit = envNumber(env.TCP_SCAN_LIMIT, 6, 0, 12);
   const timeoutMs = envNumber(env.TCP_SCAN_TIMEOUT_MS, 1200, 300, 5000);
   const ports = parsePortList(env.TCP_SCAN_PORTS, limit);
@@ -528,6 +527,13 @@ function lighthouseScores(psi: any) {
     accessibility: typeof categories.accessibility?.score === 'number' ? Math.round(categories.accessibility.score * 100) : null,
     bestPractices: typeof categories['best-practices']?.score === 'number' ? Math.round(categories['best-practices'].score * 100) : null,
     seo: typeof categories.seo?.score === 'number' ? Math.round(categories.seo.score * 100) : null
+  };
+}
+
+function scoreBreakdown(mobile: any, desktop: any) {
+  return {
+    mobile: lighthouseScores(mobile),
+    desktop: lighthouseScores(desktop)
   };
 }
 
@@ -790,6 +796,7 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
   if (scores.accessibility == null) scores.accessibility = fallbackScores.accessibility;
   if (scores.bestPractices == null) scores.bestPractices = fallbackScores.bestPractices;
   if (scores.seo == null) scores.seo = fallbackScores.seo;
+  const scoresByStrategy = scoreBreakdown(psiMobile, psiDesktop);
   const availableScores = [scores.performance, scores.accessibility, scores.bestPractices, scores.seo, mail.score].filter(
     (score): score is number => typeof score === 'number'
   );
@@ -830,6 +837,8 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     generatedAt: new Date().toISOString(),
     overall,
     scores,
+    scoresByStrategy,
+    primaryScoreStrategy: psi?.strategy || 'fallback',
     provider: server.CDN,
     registrar: whois.Registrar,
     location: [server.City, server.Country, server['Country code'], server.Timezone],
@@ -1089,6 +1098,12 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     performanceMetrics: pair({
       'Lighthouse source': psi ? `PageSpeed Insights ${psi.strategy}${psi.cached ? ' cached' : ''}` : 'Unavailable',
       'Selected Lighthouse strategy': psi?.strategy || 'Fallback only',
+      'Mobile scores': Object.entries(scoresByStrategy.mobile)
+        .map(([key, value]) => `${key}: ${value ?? 'N/A'}`)
+        .join(', '),
+      'Desktop scores': Object.entries(scoresByStrategy.desktop)
+        .map(([key, value]) => `${key}: ${value ?? 'N/A'}`)
+        .join(', '),
       'PageSpeed error': psi ? 'None' : pageSpeedErrors.join(' | ') || 'Unknown',
       'Performance score source': psi ? 'Lighthouse' : http ? 'Backend heuristic' : 'Unavailable',
       'PageSpeed mobile': psiMobile?.data ? (psiMobile.cached ? 'Fetched from cache' : 'Fetched live') : psiMobile?.error,
