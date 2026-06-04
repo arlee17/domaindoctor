@@ -42,6 +42,11 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
 }
 
+function envNumber(value: string | undefined, fallback: number, min: number, max: number) {
+  const parsed = Number.parseInt(value || '', 10);
+  return Number.isFinite(parsed) ? clamp(parsed, min, max) : fallback;
+}
+
 function normalizeDomain(value: string) {
   return value
     .trim()
@@ -118,28 +123,31 @@ async function getDnsRecords(domain: string) {
   return { ...emptyDns(), ...Object.fromEntries(entries) } as DnsRecords;
 }
 
-async function discoverSubdomains(domain: string) {
-  const checks = subdomainPrefixes.map(async (prefix) => {
+async function discoverSubdomains(domain: string, limit = 6, includeAAAA = false) {
+  const checks = subdomainPrefixes.slice(0, limit).map(async (prefix) => {
     const host = `${prefix}.${domain}`;
-    const [a, aaaa, cname] = await Promise.all([queryDns(host, 'A'), queryDns(host, 'AAAA'), queryDns(host, 'CNAME')]);
+    const [a, aaaa, cname] = await Promise.all([
+      queryDns(host, 'A'),
+      includeAAAA ? queryDns(host, 'AAAA') : Promise.resolve([]),
+      queryDns(host, 'CNAME')
+    ]);
     const records = [...a, ...aaaa, ...cname];
     return records.length ? { host, records, type: cname.length ? 'CNAME' : aaaa.length ? 'AAAA' : 'A' } : null;
   });
   return (await Promise.all(checks)).filter(Boolean);
 }
 
-async function getMailPolicies(domain: string, dns: DnsRecords) {
+async function getMailPolicies(domain: string, dns: DnsRecords, dkimSelectors = ['default', 'google']) {
   const txt = dns.TXT || [];
-  const [dmarc, mtaSts, tlsRpt, dkimDefault, dkimGoogle, dkimSelector1] = await Promise.all([
+  const dkimChecks = dkimSelectors.map((selector) => queryDns(`${selector}._domainkey.${domain}`, 'DKIM'));
+  const [dmarc, mtaSts, tlsRpt, ...dkimResults] = await Promise.all([
     queryDns(`_dmarc.${domain}`, 'DMARC'),
     queryDns(`_mta-sts.${domain}`, 'MTASTS'),
     queryDns(`_smtp._tls.${domain}`, 'TLSRPT'),
-    queryDns(`default._domainkey.${domain}`, 'DKIM'),
-    queryDns(`google._domainkey.${domain}`, 'DKIM'),
-    queryDns(`selector1._domainkey.${domain}`, 'DKIM')
+    ...dkimChecks
   ]);
   const spf = txt.find((record) => record.includes('v=spf1')) || 'Not found';
-  const dkimRecords = [...dkimDefault, ...dkimGoogle, ...dkimSelector1].filter((record) => record.includes('v=DKIM1'));
+  const dkimRecords = dkimResults.flat().filter((record) => record.includes('v=DKIM1'));
   const dmarcRecord = dmarc.find((record) => record.includes('v=DMARC1')) || 'Not found';
   const mtaStsRecord = mtaSts.find((record) => record.includes('v=STSv1')) || 'Not found';
   const tlsRptRecord = tlsRpt.find((record) => record.includes('v=TLSRPTv1')) || 'Not found';
@@ -238,8 +246,7 @@ async function getObservatory(domain: string) {
 }
 
 function pageSpeedTimeout(env: Record<string, string | undefined>) {
-  const configured = Number.parseInt(env.PAGESPEED_TIMEOUT_MS || '', 10);
-  return Number.isFinite(configured) ? clamp(configured, 20000, 85000) : 70000;
+  return envNumber(env.PAGESPEED_TIMEOUT_MS, 70000, 20000, 85000);
 }
 
 async function getPageSpeed(
@@ -616,8 +623,23 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
 
   const pageSpeedTimeoutMs = pageSpeedTimeout(env);
   const runDesktopPageSpeed = env.PAGESPEED_RUN_DESKTOP === 'true';
+  const analysisDepth = env.DOMAIN_ANALYSIS_DEPTH === 'full' ? 'full' : 'balanced';
+  const subdomainProbeLimit = envNumber(env.SUBDOMAIN_PROBE_LIMIT, analysisDepth === 'full' ? 20 : 6, 0, subdomainPrefixes.length);
+  const includeSubdomainAAAA = env.SUBDOMAIN_PROBE_AAAA === 'true' || analysisDepth === 'full';
+  const dkimSelectors = (env.DKIM_SELECTORS || 'default,google')
+    .split(',')
+    .map((selector) => selector.trim())
+    .filter(Boolean)
+    .slice(0, analysisDepth === 'full' ? 6 : 2);
   const dns = await getDnsRecords(domain);
   const primaryIp = dns.A[0] || null;
+  const [psiMobile, psiDesktop] = await Promise.all([
+    getPageSpeed(domain, 'mobile', env.PAGESPEED_API_KEY, { timeoutMs: pageSpeedTimeoutMs }),
+    getPageSpeed(domain, 'desktop', env.PAGESPEED_API_KEY, {
+      allowLive: runDesktopPageSpeed,
+      timeoutMs: pageSpeedTimeoutMs
+    })
+  ]);
   const [
     subdomains,
     rdap,
@@ -626,8 +648,6 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     archive,
     urlhaus,
     observatory,
-    psiMobile,
-    psiDesktop,
     http,
     trancoRank,
     sslLabs,
@@ -637,28 +657,23 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     dsRecords,
     dnskeyRecords
   ] = await Promise.all([
-    discoverSubdomains(domain),
+    discoverSubdomains(domain, subdomainProbeLimit, includeSubdomainAAAA),
     getRdap(domain),
     getIpGeo(primaryIp),
     getCrtSh(domain),
-    getArchiveData(domain),
+    analysisDepth === 'full' ? getArchiveData(domain) : Promise.resolve(null),
     getUrlhaus(domain),
-    getObservatory(domain),
-    getPageSpeed(domain, 'mobile', env.PAGESPEED_API_KEY, { timeoutMs: pageSpeedTimeoutMs }),
-    getPageSpeed(domain, 'desktop', env.PAGESPEED_API_KEY, {
-      allowLive: runDesktopPageSpeed,
-      timeoutMs: pageSpeedTimeoutMs
-    }),
+    analysisDepth === 'full' ? getObservatory(domain) : Promise.resolve({ scan: null, tests: null }),
     getHttpSurface(domain),
     getTrancoRank(domain),
-    getSslLabs(domain),
+    analysisDepth === 'full' ? getSslLabs(domain) : Promise.resolve(null),
     getRobots(domain),
     getSitemap(domain),
     getSecurityTxt(domain),
     queryDns(domain, 'DS'),
     queryDns(domain, 'DNSKEY')
   ]);
-  const mail = await getMailPolicies(domain, dns);
+  const mail = await getMailPolicies(domain, dns, dkimSelectors);
   const robotsParsed = parseRobots(robots?.text || '');
   const sitemapParsed = parseSitemap(sitemap?.text || '');
   const psi = psiMobile?.data?.lighthouseResult ? psiMobile : psiDesktop?.data?.lighthouseResult ? psiDesktop : null;
@@ -815,6 +830,10 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
       }
     ].filter(Boolean),
     dataSourcesUsed: {
+      'Analysis depth': analysisDepth,
+      'Subdomain probe limit': String(subdomainProbeLimit),
+      'Subdomain AAAA probes': includeSubdomainAAAA ? 'Enabled' : 'Disabled',
+      'DKIM selectors checked': dkimSelectors.join(', ') || 'None',
       DNS: 'Real (Cloudflare DoH)',
       Subdomains: 'Real (Cloudflare DoH)',
       'Mail policies': 'Real (Cloudflare DoH)',
