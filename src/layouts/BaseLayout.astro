@@ -1,0 +1,55 @@
+---
+import '../styles/global.css';
+import Footer from '../components/Footer.astro';
+
+const MEASUREMENT_ID = "G-79F4N4WMVR";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="DomainDoctor analyzes domains and presents technical intelligence for DNS, SSL, WHOIS, security, performance, mail, infrastructure, and reputation."
+    />
+    <title>DomainDoctor</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head>
+  <body>
+    <script async src={`https://googletagmanager.com/gtag/js?id=${MEASUREMENT_ID}`}></script>
+    <script define:vars={{ MEASUREMENT_ID }}>
+      window.dataLayer = window.dataLayer || [];
+
+      function gtag() {
+        dataLayer.push(arguments);
+      }
+      gtag("js", new Date());
+      gtag("config", MEASUREMENT_ID);
+
+      document.addEventListener("astro:after-swap", () => {
+        gtag("config", MEASUREMENT_ID, {
+          page_path: window.location.pathname,
+        });
+      });
+    </script>
+
+    <div id="loading-overlay" class="loading-overlay hidden" aria-live="polite">
+      <div class="spinner"></div>
+      <div class="text-center">
+        <p id="loading-step" class="text-sm font-black text-ink">Initializing…</p>
+        <p class="mt-1 text-xs text-muted">This may take up to 20 seconds</p>
+      </div>
+      <div class="progress-bar-track">
+        <div id="progress-bar" class="progress-bar-fill"></div>
+      </div>
+    </div>
+
+    <slot />
+
+    <Footer />
+
+    <script src="../scripts/domain-checker.js"></script>
+  </body>
+</html>

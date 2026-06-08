@@ -1,0 +1,37 @@
+<header class="sticky top-0 z-30 border-b border-line bg-surface/92 backdrop-blur">
+  <div class="mx-auto flex flex-wrap items-center gap-3 px-4 py-3 sm:px-6">
+    <div class="flex min-w-0 flex-1 items-center gap-3">
+      <div class="brand-chip grid h-10 w-10 shrink-0 place-items-center rounded-md border text-sm font-black">
+        DD
+      </div>
+      <div class="min-w-0">
+        <p class="text-xs font-bold uppercase" style="color:var(--accent)">DomainDoctor</p>
+        <h1 class="truncate text-lg font-black text-ink sm:text-xl">Domain intelligence console</h1>
+      </div>
+    </div>
+
+    <form id="domain-form" class="flex min-w-full gap-2 sm:min-w-[520px]" autocomplete="off">
+      <input
+        id="domain-input"
+        name="domain"
+        class="min-w-0 flex-1 rounded-md border border-line bg-field px-3 py-2 text-sm font-semibold text-ink outline-none transition placeholder:text-muted focus:border-[color:var(--accent)] focus:ring-4 focus:ring-[color:var(--accent)]/15"
+        placeholder="domain.com"
+        inputmode="url"
+        required
+      />
+      <button
+        class="primary-action rounded-md px-4 py-2 text-sm font-black transition disabled:cursor-wait disabled:opacity-70"
+        type="submit"
+      >
+        Analyze
+      </button>
+      <button
+        id="theme-toggle"
+        class="grid h-10 w-10 place-items-center rounded-md border border-line bg-field text-ink transition hover:border-[color:var(--accent)] hover:text-[color:var(--accent)]"
+        type="button"
+        aria-label="Toggle theme"
+      ></button>
+    </form>
+    <p id="domain-error" class="hidden w-full text-xs font-bold text-red-500"></p>
+  </div>
+</header>

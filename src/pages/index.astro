@@ -1,726 +1,309 @@
 ---
-import "../styles/global.css";
-
-const MEASUREMENT_ID = "G-79F4N4WMVR";
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Header from '../components/Header.astro';
+import Sidebar from '../components/Sidebar.astro';
 ---
 
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta
-      name="description"
-      content="DomainDoctor analyzes domains and presents technical intelligence for DNS, SSL, WHOIS, security, performance, mail, infrastructure, and reputation."
-    />
-    <title>DomainDoctor</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  </head>
-  <body>
-    <script async src={`https://googletagmanager.com/gtag/js?id=${MEASUREMENT_ID}`}></script>
-    <script define:vars={{ MEASUREMENT_ID }}>
-      window.dataLayer = window.dataLayer || [];
+<BaseLayout>
+  <main class="min-h-screen bg-app text-ink">
+    <Header />
 
-      function gtag() {
-        dataLayer.push(arguments);
-      }
-      gtag("js", new Date());
-      gtag("config", MEASUREMENT_ID);
+    <section class="mx-auto grid gap-4 px-4 py-4 sm:px-6 xl:grid-cols-[280px_1fr]">
+      <Sidebar />
 
-      document.addEventListener("astro:after-swap", () => {
-        gtag("config", MEASUREMENT_ID, {
-          page_path: window.location.pathname,
-        });
-      });
-    </script>
-
-    <!-- Loading overlay -->
-    <div id="loading-overlay" class="loading-overlay hidden" aria-live="polite">
-      <div class="spinner"></div>
-      <div class="text-center">
-        <p id="loading-step" class="text-sm font-black text-ink">
-          Initializing…
-        </p>
-        <p class="mt-1 text-xs text-muted">This may take up to 20 seconds</p>
-      </div>
-      <div class="progress-bar-track">
-        <div id="progress-bar" class="progress-bar-fill"></div>
-      </div>
-    </div>
-    <main class="min-h-screen bg-app text-ink">
-      <header
-        class="sticky top-0 z-30 border-b border-line bg-surface/92 backdrop-blur"
-      >
-        <div
-          class="mx-auto flex flex-wrap items-center gap-3 px-4 py-3 sm:px-6"
-        >
-          <div class="flex min-w-0 flex-1 items-center gap-3">
-            <div
-              class="brand-chip grid h-10 w-10 shrink-0 place-items-center rounded-md border text-sm font-black"
-            >
-              DD
-            </div>
-            <div class="min-w-0">
-              <p
-                class="text-xs font-bold uppercase"
-                style="color:var(--accent)"
-              >
-                DomainDoctor
-              </p>
-              <h1 class="truncate text-lg font-black text-ink sm:text-xl">
-                Domain intelligence console
-              </h1>
-            </div>
+      <section class="min-w-0">
+        <div id="empty-state" class="panel grid min-h-[520px] place-items-center p-6 text-center">
+          <div class="max-w-2xl">
+            <p class="text-sm font-black uppercase" style="color:var(--accent)">Waiting for target</p>
+            <h2 class="mt-3 text-3xl font-black text-ink sm:text-5xl">Enter a domain to generate technical intelligence.</h2>
+            <p class="mx-auto mt-4 max-w-xl text-sm leading-6 text-muted">
+              This app runs without a backend. DNS, mail policies, and common subdomains are checked from the browser; the remaining report surface is structured for future real API integrations.
+            </p>
           </div>
-
-          <form
-            id="domain-form"
-            class="flex min-w-full gap-2 sm:min-w-[520px]"
-            autocomplete="off"
-          >
-            <input
-              id="domain-input"
-              name="domain"
-              class="min-w-0 flex-1 rounded-md border border-line bg-field px-3 py-2 text-sm font-semibold text-ink outline-none transition placeholder:text-muted focus:border-[color:var(--accent)] focus:ring-4 focus:ring-[color:var(--accent)]/15"
-              placeholder="domain.com"
-              inputmode="url"
-              required
-            />
-            <button
-              class="primary-action rounded-md px-4 py-2 text-sm font-black transition disabled:cursor-wait disabled:opacity-70"
-              type="submit"
-            >
-              Analyze
-            </button>
-            <button
-              id="theme-toggle"
-              class="grid h-10 w-10 place-items-center rounded-md border border-line bg-field text-ink transition hover:border-[color:var(--accent)] hover:text-[color:var(--accent)]"
-              type="button"
-              aria-label="Toggle theme"></button>
-          </form>
-          <p
-            id="domain-error"
-            class="hidden w-full text-xs font-bold text-red-500"
-          >
-          </p>
         </div>
-      </header>
 
-      <section
-        class="mx-auto grid gap-4 px-4 py-4 sm:px-6 xl:grid-cols-[280px_1fr]"
-      >
-        <aside class="space-y-4">
-          <section class="panel p-3">
-            <div class="flex items-center justify-between gap-3">
-              <p class="eyebrow">Recent targets</p>
-              <button
-                id="clear-history"
-                class="text-xs font-bold text-muted hover:text-ink"
-                type="button">Clear</button
-              >
+        <div id="report" class="hidden space-y-4">
+          <section id="resumen" class="equal-panels grid gap-3 lg:grid-cols-12">
+            <div class="lg:col-span-8">
+              <div id="score-cards" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"></div>
             </div>
-            <div id="history-list" class="mt-3 flex flex-wrap gap-2"></div>
-          </section>
-
-          <section id="summary-rail" class="panel hidden p-3">
-            <div class="flex items-start justify-between gap-3">
-              <div class="min-w-0">
-                <p class="eyebrow">Target</p>
-                <h2
-                  id="report-domain"
-                  class="mt-1 break-words text-xl font-black text-ink"
-                >
-                </h2>
+            <div class="panel p-3 lg:col-span-4">
+              <div class="flex items-center justify-between gap-3">
+                <h3 class="panel-title">Priority findings</h3>
+                <span id="risk-count" class="status-pill"></span>
               </div>
-              <span id="overall-status" class="status-pill"></span>
-            </div>
-            <div class="mt-4 grid grid-cols-[92px_1fr] items-center gap-4">
-              <div class="score-ring">
-                <span id="overall-score"></span>
-              </div>
-              <dl id="overview-list" class="grid gap-2"></dl>
+              <div id="risk-list" class="panel-scroll panel-scroll-sm mt-3 grid gap-2 pr-1"></div>
             </div>
           </section>
 
-          <nav id="report-nav" class="panel hidden p-2">
-            <a href="#resumen" class="nav-link">Overview</a>
-            <a href="#dns" class="nav-link">DNS zone</a>
-            <a href="#subdominios" class="nav-link">Subdomains</a>
-            <a href="#intelligence" class="nav-link">Intelligence</a>
-            <a href="#seguridad" class="nav-link">Security</a>
-            <a href="#correo" class="nav-link">Mail auth</a>
-            <a href="#infraestructura" class="nav-link">Infra</a>
-            <a href="#calidad" class="nav-link">Web quality</a>
-            <a href="#performance-section" class="nav-link">Performance</a>
-            <a href="#protocols-section" class="nav-link">Protocols</a>
-            <a href="#tls-section" class="nav-link">TLS details</a>
-            <a href="#waf-section" class="nav-link">WAF / Firewall</a>
-            <a href="#cookies-section" class="nav-link">Cookies</a>
-            <a href="#social-section" class="nav-link">Social / Meta</a>
-            <a href="#crawl-section" class="nav-link">Crawl analysis</a>
-            <a href="#rank-section" class="nav-link">Domain rank</a>
-            <a href="#archive-section" class="nav-link">Archive</a>
-            <a href="#network-section" class="nav-link">Network / ASN</a>
-            <a href="#latency-section" class="nav-link">Global latency</a>
-            <a href="#carbon-section" class="nav-link">Carbon</a>
-            <a href="#accessibility-section" class="nav-link">Accessibility</a>
-            <a href="#associated-section" class="nav-link">Related domains</a>
-            <a href="#dns-propagation-section" class="nav-link"
-              >DNS propagation</a
-            >
-            <a href="#security-txt-section" class="nav-link">Security.txt</a>
-            <a href="#links-section" class="nav-link">Link analysis</a>
-            <a href="#data-sources" class="nav-link">Data sources</a>
-            <a href="#raw" class="nav-link">Raw report</a>
-          </nav>
-        </aside>
-
-        <section class="min-w-0">
-          <div
-            id="empty-state"
-            class="panel grid min-h-[520px] place-items-center p-6 text-center"
-          >
-            <div class="max-w-2xl">
-              <p
-                class="text-sm font-black uppercase"
-                style="color:var(--accent)"
-              >
-                Waiting for target
-              </p>
-              <h2 class="mt-3 text-3xl font-black text-ink sm:text-5xl">
-                Enter a domain to generate technical intelligence.
-              </h2>
-              <p class="mx-auto mt-4 max-w-xl text-sm leading-6 text-muted">
-                This app runs without a backend. DNS, mail policies, and common
-                subdomains are checked from the browser; the remaining report
-                surface is structured for future real API integrations.
-              </p>
-            </div>
-          </div>
-
-          <div id="report" class="hidden space-y-4">
-            <section
-              id="resumen"
-              class="equal-panels grid gap-3 lg:grid-cols-12"
-            >
-              <div class="lg:col-span-8">
-                <div
-                  id="score-cards"
-                  class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
-                >
-                </div>
-              </div>
-              <div class="panel p-3 lg:col-span-4">
-                <div class="flex items-center justify-between gap-3">
-                  <h3 class="panel-title">Priority findings</h3>
-                  <span id="risk-count" class="status-pill"></span>
-                </div>
-                <div
-                  id="risk-list"
-                  class="panel-scroll panel-scroll-sm mt-3 grid gap-2 pr-1"
-                >
-                </div>
-              </div>
-            </section>
-
-            <section class="equal-panels grid gap-3 xl:grid-cols-[1.1fr_.9fr]">
-              <div id="dns" class="panel overflow-hidden">
-                <div class="panel-head">
-                  <div>
-                    <h3 class="panel-title">DNS records</h3>
-                    <p class="panel-copy">
-                      DoH lookup: A, AAAA, NS, MX, TXT, SOA, CNAME, SRV, CAA.
-                    </p>
-                  </div>
-                  <span id="dns-count" class="status-pill status-info"></span>
-                </div>
-                <div
-                  id="dns-records"
-                  class="compact-table panel-scroll panel-scroll-lg"
-                >
-                </div>
-              </div>
-
-              <div id="subdominios" class="panel overflow-hidden">
-                <div class="panel-head">
-                  <div>
-                    <h3 class="panel-title">Resolved subdomains</h3>
-                    <p class="panel-copy">
-                      DNS resolution over a common endpoint wordlist.
-                    </p>
-                  </div>
-                  <span id="subdomain-count" class="status-pill status-info"
-                  ></span>
-                </div>
-                <div id="subdomain-list" class="panel-scroll panel-scroll-lg">
-                </div>
-              </div>
-            </section>
-
-            <section
-              id="intelligence"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">DNS health</h3>
-                <div
-                  id="dns-health-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1 sm:grid-cols-2 xl:grid-cols-1"
-                >
-                </div>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">IP inventory</h3>
-                <div
-                  id="ip-inventory"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"
-                >
-                </div>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">Endpoint surface</h3>
-                <div
-                  id="endpoint-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"
-                >
-                </div>
-              </div>
-            </section>
-
-            <section
-              id="seguridad"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">SSL / TLS</h3>
-                <dl
-                  id="ssl-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"
-                >
-                </dl>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">HTTP security headers</h3>
-                <div
-                  id="headers-list"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"
-                >
-                </div>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">Threat intel</h3>
-                <div
-                  id="threat-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid grid-cols-2 gap-2 pr-1"
-                >
-                </div>
-              </div>
-            </section>
-
-            <section class="equal-panels grid gap-3 xl:grid-cols-12">
-              <div id="correo" class="panel p-3 xl:col-span-7">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 class="panel-title">Mail authentication</h3>
-                    <p class="panel-copy">
-                      MX, SPF, DKIM, DMARC, MTA-STS, and TLS reporting.
-                    </p>
-                  </div>
-                  <span id="mail-status" class="status-pill"></span>
-                </div>
-                <div
-                  id="mail-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1 sm:grid-cols-2 xl:grid-cols-3"
-                >
-                </div>
-              </div>
-              <div class="panel p-3 xl:col-span-5">
-                <h3 class="panel-title">WHOIS / Registry</h3>
-                <dl
-                  id="whois-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1 sm:grid-cols-2"
-                >
-                </dl>
-              </div>
-            </section>
-
-            <section
-              id="infraestructura"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">Server and network</h3>
-                <dl
-                  id="server-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1 sm:grid-cols-2 xl:grid-cols-1"
-                >
-                </dl>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">Ports and services</h3>
-                <div
-                  id="ports-list"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"
-                >
-                </div>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">Inferred technology</h3>
-                <div
-                  id="tech-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"
-                >
-                </div>
-              </div>
-            </section>
-
-            <section
-              id="calidad"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-5">
-                <h3 class="panel-title">Web quality</h3>
-                <div
-                  id="quality-bars"
-                  class="panel-scroll panel-scroll-sm mt-3 grid gap-3 pr-1"
-                >
-                </div>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">Crawler</h3>
-                <dl
-                  id="crawler-grid"
-                  class="panel-scroll panel-scroll-sm mt-3 grid gap-2 pr-1"
-                >
-                </dl>
-              </div>
-              <div class="panel p-3 xl:col-span-3">
-                <h3 class="panel-title">Extras</h3>
-                <div
-                  id="extra-grid"
-                  class="panel-scroll panel-scroll-sm mt-3 grid gap-2 pr-1"
-                >
-                </div>
-              </div>
-            </section>
-
-            <!-- Performance / Core Web Vitals -->
-            <section
-              id="performance-section"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-7">
-                <h3 class="panel-title">Core Web Vitals & Performance</h3>
-                <p class="panel-copy">
-                  Lighthouse-style performance metrics and resource breakdown.
-                </p>
-                <div
-                  id="performance-grid"
-                  class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
-                >
-                </div>
-              </div>
-              <div class="panel p-3 xl:col-span-5">
-                <h3 class="panel-title">Server Features</h3>
-                <p class="panel-copy">
-                  HTTP response features and optimizations.
-                </p>
-                <div
-                  id="server-features-grid"
-                  class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"
-                >
-                </div>
-              </div>
-            </section>
-
-            <!-- HTTP Protocols -->
-            <section
-              id="protocols-section"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">HTTP/2 & HTTP/3</h3>
-                <p class="panel-copy">Protocol negotiation and QUIC support.</p>
-                <div id="protocols-grid" class="mt-3 grid gap-2"></div>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">HSTS Preload</h3>
-                <p class="panel-copy">Chrome HSTS preload list eligibility.</p>
-                <div id="hsts-preload-grid" class="mt-3 grid gap-2"></div>
-              </div>
-              <div class="panel p-3 xl:col-span-4">
-                <h3 class="panel-title">Redirect Chain</h3>
-                <p class="panel-copy">
-                  HTTP redirect hops from initial request.
-                </p>
-                <div id="redirect-chain-list" class="mt-3 grid gap-2"></div>
-              </div>
-            </section>
-
-            <!-- TLS Details -->
-            <section
-              id="tls-section"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-6">
-                <h3 class="panel-title">TLS Cipher Suites</h3>
-                <p class="panel-copy">
-                  Supported cipher suites and key exchange algorithms.
-                </p>
-                <div id="tls-ciphers-grid" class="mt-3 grid gap-2"></div>
-              </div>
-              <div class="panel p-3 xl:col-span-6">
-                <h3 class="panel-title">Certificate Transparency</h3>
-                <p class="panel-copy">
-                  CT log entries and certificate history.
-                </p>
-                <div id="ct-logs-grid" class="mt-3 grid gap-2 sm:grid-cols-2">
-                </div>
-              </div>
-            </section>
-
-            <!-- WAF / Firewall -->
-            <section
-              id="waf-section"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-5">
-                <h3 class="panel-title">WAF / Firewall Detection</h3>
-                <p class="panel-copy">
-                  Web Application Firewall and DDoS protection analysis.
-                </p>
-                <div id="waf-grid" class="mt-3 grid gap-2"></div>
-              </div>
-              <div class="panel p-3 xl:col-span-7">
-                <h3 class="panel-title">DNSSEC Validation</h3>
-                <p class="panel-copy">DNSSEC chain of trust verification.</p>
-                <div id="dnssec-grid" class="mt-3 grid gap-2 sm:grid-cols-2">
-                </div>
-              </div>
-            </section>
-
-            <!-- Cookies -->
-            <section id="cookies-section" class="panel p-3">
-              <h3 class="panel-title">Cookie Analysis</h3>
-              <p class="panel-copy">
-                Detected cookies, security flags, and privacy compliance.
-              </p>
-              <div
-                id="cookies-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
-              >
-              </div>
-            </section>
-
-            <!-- Social / Meta Tags -->
-            <section id="social-section" class="panel p-3">
-              <h3 class="panel-title">Social & Meta Tags</h3>
-              <p class="panel-copy">
-                Open Graph, Twitter Cards, and HTML meta information.
-              </p>
-              <div
-                id="social-tags-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"
-              >
-              </div>
-            </section>
-
-            <!-- Crawl Analysis (robots + sitemap) -->
-            <section
-              id="crawl-section"
-              class="equal-panels grid gap-3 xl:grid-cols-2"
-            >
-              <div class="panel p-3">
-                <h3 class="panel-title">Robots.txt Analysis</h3>
-                <p class="panel-copy">Crawler directives and access rules.</p>
-                <div id="robots-grid" class="mt-3 grid gap-2"></div>
-              </div>
-              <div class="panel p-3">
-                <h3 class="panel-title">Sitemap Analysis</h3>
-                <p class="panel-copy">
-                  XML sitemap structure and indexing coverage.
-                </p>
-                <div id="sitemap-grid" class="mt-3 grid gap-2"></div>
-              </div>
-            </section>
-
-            <!-- Domain Rank -->
-            <section
-              id="rank-section"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-5">
-                <h3 class="panel-title">Domain Rank & Reputation</h3>
-                <p class="panel-copy">
-                  Global ranking across major domain lists.
-                </p>
-                <div id="rank-grid" class="mt-3 grid gap-2"></div>
-              </div>
-              <div class="panel p-3 xl:col-span-7">
-                <h3 class="panel-title">Archive History</h3>
-                <p class="panel-copy">
-                  Wayback Machine snapshots and historical presence.
-                </p>
-                <div id="archive-grid" class="mt-3 grid gap-2 sm:grid-cols-2">
-                </div>
-              </div>
-            </section>
-
-            <!-- Network / ASN -->
-            <section
-              id="network-section"
-              class="equal-panels grid gap-3 xl:grid-cols-12"
-            >
-              <div class="panel p-3 xl:col-span-6">
-                <h3 class="panel-title">Network / ASN</h3>
-                <p class="panel-copy">
-                  Autonomous System and BGP routing information.
-                </p>
-                <div id="network-grid" class="mt-3 grid gap-2 sm:grid-cols-2">
-                </div>
-              </div>
-              <div class="panel p-3 xl:col-span-6">
-                <h3 class="panel-title">DNS Server Locations</h3>
-                <p class="panel-copy">
-                  Geographic distribution of authoritative nameservers.
-                </p>
-                <div id="ns-locations-list" class="mt-3 grid gap-2"></div>
-              </div>
-            </section>
-
-            <!-- Global Latency -->
-            <section id="latency-section" class="panel p-3">
-              <h3 class="panel-title">Global Latency</h3>
-              <p class="panel-copy">
-                Estimated response times from different geographic regions.
-              </p>
-              <div
-                id="latency-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-5"
-              >
-              </div>
-            </section>
-
-            <!-- Carbon Footprint -->
-            <section id="carbon-section" class="panel p-3">
-              <h3 class="panel-title">Carbon Footprint</h3>
-              <p class="panel-copy">
-                Environmental impact estimation based on page weight and
-                traffic.
-              </p>
-              <div
-                id="carbon-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"
-              >
-              </div>
-            </section>
-
-            <!-- Accessibility -->
-            <section id="accessibility-section" class="panel p-3">
-              <h3 class="panel-title">Accessibility Analysis</h3>
-              <p class="panel-copy">
-                WCAG compliance indicators and common accessibility patterns.
-              </p>
-              <div
-                id="accessibility-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
-              >
-              </div>
-            </section>
-
-            <!-- Associated Domains -->
-            <section id="associated-section" class="panel p-3">
-              <h3 class="panel-title">Associated / Related Domains</h3>
-              <p class="panel-copy">
-                Registration status of the same base name across common TLDs.
-              </p>
-              <div
-                id="associated-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
-              >
-              </div>
-            </section>
-
-            <!-- DNS Propagation -->
-            <section id="dns-propagation-section" class="panel p-3">
-              <h3 class="panel-title">DNS Propagation</h3>
-              <p class="panel-copy">
-                Resolution consistency across major public DNS resolvers.
-              </p>
-              <div id="dns-propagation-list" class="mt-3 grid gap-2"></div>
-            </section>
-
-            <!-- Security.txt -->
-            <section id="security-txt-section" class="panel p-3">
-              <h3 class="panel-title">Security.txt Details</h3>
-              <p class="panel-copy">
-                RFC 9116 security contact and vulnerability disclosure policy.
-              </p>
-              <div
-                id="security-txt-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2"
-              >
-              </div>
-            </section>
-
-            <!-- Link Analysis -->
-            <section id="links-section" class="panel p-3">
-              <h3 class="panel-title">Link Analysis</h3>
-              <p class="panel-copy">
-                Internal/external link structure and distribution.
-              </p>
-              <div
-                id="links-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"
-              >
-              </div>
-            </section>
-
-            <!-- Data Sources -->
-            <section id="data-sources" class="panel p-3">
-              <h3 class="panel-title">Data Sources</h3>
-              <p class="panel-copy">
-                Which data points come from real live APIs vs. deterministic
-                estimates.
-              </p>
-              <div
-                id="data-sources-grid"
-                class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
-              >
-              </div>
-            </section>
-
-            <section id="raw" class="panel overflow-hidden">
+          <section class="equal-panels grid gap-3 xl:grid-cols-[1.1fr_.9fr]">
+            <div id="dns" class="panel overflow-hidden">
               <div class="panel-head">
                 <div>
-                  <h3 class="panel-title">Raw report</h3>
-                  <p class="panel-copy">
-                    Client-generated object for debugging and future
-                    integrations.
-                  </p>
+                  <h3 class="panel-title">DNS records</h3>
+                  <p class="panel-copy">DoH lookup: A, AAAA, NS, MX, TXT, SOA, CNAME, SRV, CAA.</p>
                 </div>
+                <span id="dns-count" class="status-pill status-info"></span>
               </div>
-              <pre
-                id="raw-report"
-                class="max-h-[520px] overflow-auto p-3 text-xs leading-5 text-ink">
-              </pre>
-            </section>
-          </div>
-        </section>
+              <div id="dns-records" class="compact-table panel-scroll panel-scroll-lg"></div>
+            </div>
+
+            <div id="subdominios" class="panel overflow-hidden">
+              <div class="panel-head">
+                <div>
+                  <h3 class="panel-title">Resolved subdomains</h3>
+                  <p class="panel-copy">DNS resolution over a common endpoint wordlist.</p>
+                </div>
+                <span id="subdomain-count" class="status-pill status-info"></span>
+              </div>
+              <div id="subdomain-list" class="panel-scroll panel-scroll-lg"></div>
+            </div>
+          </section>
+
+          <section id="intelligence" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">DNS health</h3>
+              <div id="dns-health-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1 sm:grid-cols-2 xl:grid-cols-1"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">IP inventory</h3>
+              <div id="ip-inventory" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">Endpoint surface</h3>
+              <div id="endpoint-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
+            </div>
+          </section>
+
+          <section id="seguridad" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">SSL / TLS</h3>
+              <dl id="ssl-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></dl>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">HTTP security headers</h3>
+              <div id="headers-list" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">Threat intel</h3>
+              <div id="threat-grid" class="panel-scroll panel-scroll-md mt-3 grid grid-cols-2 gap-2 pr-1"></div>
+            </div>
+          </section>
+
+          <section class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div id="correo" class="panel p-3 xl:col-span-7">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 class="panel-title">Mail authentication</h3>
+                  <p class="panel-copy">MX, SPF, DKIM, DMARC, MTA-STS, and TLS reporting.</p>
+                </div>
+                <span id="mail-status" class="status-pill"></span>
+              </div>
+              <div id="mail-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1 sm:grid-cols-2 xl:grid-cols-3"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-5">
+              <h3 class="panel-title">WHOIS / Registry</h3>
+              <dl id="whois-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1 sm:grid-cols-2"></dl>
+            </div>
+          </section>
+
+          <section id="infraestructura" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">Server and network</h3>
+              <dl id="server-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1 sm:grid-cols-2 xl:grid-cols-1"></dl>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">Ports and services</h3>
+              <div id="ports-list" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">Inferred technology</h3>
+              <div id="tech-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
+            </div>
+          </section>
+
+          <section id="calidad" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-5">
+              <h3 class="panel-title">Web quality</h3>
+              <div id="quality-bars" class="panel-scroll panel-scroll-sm mt-3 grid gap-3 pr-1"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">Crawler</h3>
+              <dl id="crawler-grid" class="panel-scroll panel-scroll-sm mt-3 grid gap-2 pr-1"></dl>
+            </div>
+            <div class="panel p-3 xl:col-span-3">
+              <h3 class="panel-title">Extras</h3>
+              <div id="extra-grid" class="panel-scroll panel-scroll-sm mt-3 grid gap-2 pr-1"></div>
+            </div>
+          </section>
+
+          <section id="performance-section" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-7">
+              <h3 class="panel-title">Core Web Vitals & Performance</h3>
+              <p class="panel-copy">Lighthouse-style performance metrics and resource breakdown.</p>
+              <div id="performance-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-5">
+              <h3 class="panel-title">Server Features</h3>
+              <p class="panel-copy">HTTP response features and optimizations.</p>
+              <div id="server-features-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
+            </div>
+          </section>
+
+          <section id="protocols-section" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">HTTP/2 & HTTP/3</h3>
+              <p class="panel-copy">Protocol negotiation and QUIC support.</p>
+              <div id="protocols-grid" class="mt-3 grid gap-2"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">HSTS Preload</h3>
+              <p class="panel-copy">Chrome HSTS preload list eligibility.</p>
+              <div id="hsts-preload-grid" class="mt-3 grid gap-2"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-4">
+              <h3 class="panel-title">Redirect Chain</h3>
+              <p class="panel-copy">HTTP redirect hops from initial request.</p>
+              <div id="redirect-chain-list" class="mt-3 grid gap-2"></div>
+            </div>
+          </section>
+
+          <section id="tls-section" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-6">
+              <h3 class="panel-title">TLS Cipher Suites</h3>
+              <p class="panel-copy">Supported cipher suites and key exchange algorithms.</p>
+              <div id="tls-ciphers-grid" class="mt-3 grid gap-2"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-6">
+              <h3 class="panel-title">Certificate Transparency</h3>
+              <p class="panel-copy">CT log entries and certificate history.</p>
+              <div id="ct-logs-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
+            </div>
+          </section>
+
+          <section id="waf-section" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-5">
+              <h3 class="panel-title">WAF / Firewall Detection</h3>
+              <p class="panel-copy">Web Application Firewall and DDoS protection analysis.</p>
+              <div id="waf-grid" class="mt-3 grid gap-2"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-7">
+              <h3 class="panel-title">DNSSEC Validation</h3>
+              <p class="panel-copy">DNSSEC chain of trust verification.</p>
+              <div id="dnssec-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
+            </div>
+          </section>
+
+          <section id="cookies-section" class="panel p-3">
+            <h3 class="panel-title">Cookie Analysis</h3>
+            <p class="panel-copy">Detected cookies, security flags, and privacy compliance.</p>
+            <div id="cookies-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
+          </section>
+
+          <section id="social-section" class="panel p-3">
+            <h3 class="panel-title">Social & Meta Tags</h3>
+            <p class="panel-copy">Open Graph, Twitter Cards, and HTML meta information.</p>
+            <div id="social-tags-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"></div>
+          </section>
+
+          <section id="crawl-section" class="equal-panels grid gap-3 xl:grid-cols-2">
+            <div class="panel p-3">
+              <h3 class="panel-title">Robots.txt Analysis</h3>
+              <p class="panel-copy">Crawler directives and access rules.</p>
+              <div id="robots-grid" class="mt-3 grid gap-2"></div>
+            </div>
+            <div class="panel p-3">
+              <h3 class="panel-title">Sitemap Analysis</h3>
+              <p class="panel-copy">XML sitemap structure and indexing coverage.</p>
+              <div id="sitemap-grid" class="mt-3 grid gap-2"></div>
+            </div>
+          </section>
+
+          <section id="rank-section" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-5">
+              <h3 class="panel-title">Domain Rank & Reputation</h3>
+              <p class="panel-copy">Global ranking across major domain lists.</p>
+              <div id="rank-grid" class="mt-3 grid gap-2"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-7">
+              <h3 class="panel-title">Archive History</h3>
+              <p class="panel-copy">Wayback Machine snapshots and historical presence.</p>
+              <div id="archive-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
+            </div>
+          </section>
+
+          <section id="network-section" class="equal-panels grid gap-3 xl:grid-cols-12">
+            <div class="panel p-3 xl:col-span-6">
+              <h3 class="panel-title">Network / ASN</h3>
+              <p class="panel-copy">Autonomous System and BGP routing information.</p>
+              <div id="network-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
+            </div>
+            <div class="panel p-3 xl:col-span-6">
+              <h3 class="panel-title">DNS Server Locations</h3>
+              <p class="panel-copy">Geographic distribution of authoritative nameservers.</p>
+              <div id="ns-locations-list" class="mt-3 grid gap-2"></div>
+            </div>
+          </section>
+
+          <section id="latency-section" class="panel p-3">
+            <h3 class="panel-title">Global Latency</h3>
+            <p class="panel-copy">Estimated response times from different geographic regions.</p>
+            <div id="latency-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-5"></div>
+          </section>
+
+          <section id="carbon-section" class="panel p-3">
+            <h3 class="panel-title">Carbon Footprint</h3>
+            <p class="panel-copy">Environmental impact estimation based on page weight and traffic.</p>
+            <div id="carbon-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"></div>
+          </section>
+
+          <section id="accessibility-section" class="panel p-3">
+            <h3 class="panel-title">Accessibility Analysis</h3>
+            <p class="panel-copy">WCAG compliance indicators and common accessibility patterns.</p>
+            <div id="accessibility-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
+          </section>
+
+          <section id="associated-section" class="panel p-3">
+            <h3 class="panel-title">Associated / Related Domains</h3>
+            <p class="panel-copy">Registration status of the same base name across common TLDs.</p>
+            <div id="associated-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
+          </section>
+
+          <section id="dns-propagation-section" class="panel p-3">
+            <h3 class="panel-title">DNS Propagation</h3>
+            <p class="panel-copy">Resolution consistency across major public DNS resolvers.</p>
+            <div id="dns-propagation-list" class="mt-3 grid gap-2"></div>
+          </section>
+
+          <section id="security-txt-section" class="panel p-3">
+            <h3 class="panel-title">Security.txt Details</h3>
+            <p class="panel-copy">RFC 9116 security contact and vulnerability disclosure policy.</p>
+            <div id="security-txt-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
+          </section>
+
+          <section id="links-section" class="panel p-3">
+            <h3 class="panel-title">Link Analysis</h3>
+            <p class="panel-copy">Internal/external link structure and distribution.</p>
+            <div id="links-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"></div>
+          </section>
+
+          <section id="data-sources" class="panel p-3">
+            <h3 class="panel-title">Data Sources</h3>
+            <p class="panel-copy">Which data points come from real live APIs vs. deterministic estimates.</p>
+            <div id="data-sources-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
+          </section>
+
+          <section id="raw" class="panel overflow-hidden">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">Raw report</h3>
+                <p class="panel-copy">Client-generated object for debugging and future integrations.</p>
+              </div>
+            </div>
+            <pre id="raw-report" class="max-h-[520px] overflow-auto p-3 text-xs leading-5 text-ink"></pre>
+          </section>
+        </div>
       </section>
-    </main>
-    <footer
-      class="border-t border-line bg-surface/60 py-4 text-center text-xs text-muted"
-    >
-      © {new Date().getFullYear()} Domain Doctor · All rights reserved · Created and
-      maintained by <a
-        href="https://arlee.dev"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="font-semibold text-ink hover:text-[color:var(--accent)] transition"
-        >Arlee</a
-      >
-    </footer>
-    <script src="../scripts/domain-checker.js"></script>
-  </body>
-</html>
+    </section>
+  </main>
+</BaseLayout>
