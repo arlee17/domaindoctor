@@ -1,0 +1,25 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import LegalPage from '../../components/LegalPage.astro';
+---
+
+<BaseLayout title="Legal notice · DomainDoctor" description="Legal notice for DomainDoctor." app={false}>
+  <main class="min-h-screen bg-app text-ink">
+    <LegalPage eyebrow="Legal" title="Legal notice">
+      <h2>Service operator</h2>
+      <p>DomainDoctor is created and maintained by Arlee. For owner and contact details, use the public contact channels available at <a href="https://arlee.dev" target="_blank" rel="noopener noreferrer">arlee.dev</a>.</p>
+
+      <h2>Purpose of the website</h2>
+      <p>DomainDoctor provides technical domain intelligence: DNS records, SSL/TLS, WHOIS/RDAP, mail authentication, security headers, performance signals, reputation checks, and related infrastructure indicators.</p>
+
+      <h2>No professional advice</h2>
+      <p>The reports are informational and may include third-party data, live checks, derived indicators, and fallback estimates. They are not legal, security, compliance, or professional audit advice.</p>
+
+      <h2>Intellectual property</h2>
+      <p>The DomainDoctor interface, copy, layout, source structure, and visual design are protected by applicable intellectual property rules unless stated otherwise. Third-party marks and services belong to their respective owners.</p>
+
+      <h2>External links and providers</h2>
+      <p>The site may link to or query third-party services to generate reports. DomainDoctor is not responsible for third-party availability, accuracy, security, or content.</p>
+    </LegalPage>
+  </main>
+</BaseLayout>

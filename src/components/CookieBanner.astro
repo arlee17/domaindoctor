@@ -1,0 +1,103 @@
+---
+const MEASUREMENT_ID = 'G-79F4N4WMVR';
+---
+
+<div id="cookie-banner" class="cookie-banner hidden" role="dialog" aria-live="polite" aria-label="Cookie preferences">
+  <p class="eyebrow">Cookies</p>
+  <p class="mt-2 text-xs leading-5 text-muted">
+    We use GA4 only for visit metrics. Recent domain searches stay in your browser localStorage.
+  </p>
+  <div class="mt-3 flex flex-wrap gap-2">
+    <button id="cookie-accept" class="primary-action rounded-md px-3 py-2 text-xs font-black" type="button">Accept</button>
+    <button id="cookie-reject" class="rounded-md border border-line bg-field px-3 py-2 text-xs font-black text-ink transition hover:border-[color:var(--accent)]" type="button">Reject</button>
+    <a class="rounded-md px-2 py-2 text-xs font-bold text-muted hover:text-ink" href="/cookies/">Policy</a>
+  </div>
+</div>
+
+<script define:vars={{ MEASUREMENT_ID }}>
+  const consentKey = 'domaindoctor:cookie-consent';
+  const banner = document.querySelector('#cookie-banner');
+  const acceptButton = document.querySelector('#cookie-accept');
+  const rejectButton = document.querySelector('#cookie-reject');
+
+  window.dataLayer = window.dataLayer || [];
+
+  function gtag() {
+    window.dataLayer.push(arguments);
+  }
+
+  window.gtag = window.gtag || gtag;
+  window.gtag('consent', 'default', {
+    ad_storage: 'denied',
+    ad_user_data: 'denied',
+    ad_personalization: 'denied',
+    analytics_storage: 'denied',
+    functionality_storage: 'granted',
+    security_storage: 'granted'
+  });
+
+  function loadAnalytics() {
+    if (document.querySelector(`script[data-ga4="${MEASUREMENT_ID}"]`)) return;
+
+    const script = document.createElement('script');
+    script.async = true;
+    script.src = `https://www.googletagmanager.com/gtag/js?id=${MEASUREMENT_ID}`;
+    script.dataset.ga4 = MEASUREMENT_ID;
+    document.head.append(script);
+
+    window.gtag('js', new Date());
+    window.gtag('config', MEASUREMENT_ID, {
+      anonymize_ip: true,
+      page_path: window.location.pathname
+    });
+  }
+
+  function hideBanner() {
+    banner?.classList.add('hidden');
+  }
+
+  function showBanner() {
+    banner?.classList.remove('hidden');
+  }
+
+  function applyConsent(value) {
+    const granted = value === 'accepted';
+
+    window.gtag('consent', 'update', {
+      analytics_storage: granted ? 'granted' : 'denied',
+      ad_storage: 'denied',
+      ad_user_data: 'denied',
+      ad_personalization: 'denied'
+    });
+
+    if (granted) loadAnalytics();
+  }
+
+  function saveConsent(value) {
+    localStorage.setItem(consentKey, value);
+    applyConsent(value);
+    hideBanner();
+  }
+
+  acceptButton?.addEventListener('click', () => saveConsent('accepted'));
+  rejectButton?.addEventListener('click', () => saveConsent('rejected'));
+
+  document.addEventListener('domaindoctor:open-cookie-preferences', () => showBanner());
+
+  document.addEventListener('astro:after-swap', () => {
+    if (localStorage.getItem(consentKey) === 'accepted') {
+      window.gtag('config', MEASUREMENT_ID, {
+        anonymize_ip: true,
+        page_path: window.location.pathname
+      });
+    }
+  });
+
+  const savedConsent = localStorage.getItem(consentKey);
+
+  if (savedConsent) {
+    applyConsent(savedConsent);
+  } else {
+    showBanner();
+  }
+</script>

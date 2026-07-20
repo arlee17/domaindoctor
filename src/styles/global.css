@@ -331,3 +331,41 @@
     transition: width 0.5s cubic-bezier(0.4,0,0.2,1);
   }
 }
+
+@layer components {
+  .cookie-banner {
+    @apply fixed bottom-4 right-4 z-40 w-[min(22rem,calc(100vw-2rem))] rounded-xl border p-4 shadow-2xl;
+    background: var(--panel);
+    border-color: var(--line);
+  }
+
+  .legal-content {
+    @apply space-y-5 text-sm leading-7;
+    color: var(--muted);
+  }
+
+  .legal-content h2 {
+    @apply pt-2 text-sm font-black uppercase tracking-wide;
+    color: var(--ink);
+  }
+
+  .legal-content a {
+    @apply font-semibold transition;
+    color: var(--accent-text);
+  }
+
+  .legal-content a:hover {
+    color: var(--accent);
+  }
+
+  .legal-content ul {
+    @apply list-disc space-y-2 pl-5;
+  }
+
+  .legal-content code {
+    background: var(--code);
+    border: 1px solid var(--line);
+    @apply rounded px-1.5 py-0.5 font-mono text-[12px];
+    color: var(--ink);
+  }
+}

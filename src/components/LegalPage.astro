@@ -1,0 +1,20 @@
+---
+interface Props {
+  eyebrow: string;
+  title: string;
+  updated?: string;
+}
+
+const { eyebrow, title, updated = '20 July 2026' } = Astro.props;
+---
+
+<section class="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+  <div class="panel p-4 sm:p-6">
+    <p class="eyebrow">{eyebrow}</p>
+    <h1 class="mt-3 text-3xl font-black text-ink sm:text-4xl">{title}</h1>
+    <p class="mt-2 text-xs font-bold text-muted">Last updated: {updated}</p>
+    <div class="legal-content mt-6">
+      <slot />
+    </div>
+  </div>
+</section>

@@ -1,0 +1,25 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import LegalPage from '../../components/LegalPage.astro';
+---
+
+<BaseLayout title="Terms of use · DomainDoctor" description="Terms of use for DomainDoctor." app={false}>
+  <main class="min-h-screen bg-app text-ink">
+    <LegalPage eyebrow="Terms" title="Terms of use">
+      <h2>Allowed use</h2>
+      <p>Use DomainDoctor for lawful technical checks, diagnostics, learning, and operational review. Do not use it to abuse, attack, overload, enumerate targets unlawfully, or violate third-party rights.</p>
+
+      <h2>Report accuracy</h2>
+      <p>Reports may be incomplete, delayed, rate-limited, estimated, or affected by third-party provider availability. You should verify critical findings with authoritative tools before acting.</p>
+
+      <h2>No warranty</h2>
+      <p>The service is provided “as is” and “as available”, without guarantees of uptime, accuracy, fitness for a specific purpose, or uninterrupted access.</p>
+
+      <h2>Limitation of liability</h2>
+      <p>To the maximum extent permitted by law, DomainDoctor and its maintainer are not liable for decisions, losses, damages, or claims arising from use of the reports or third-party data.</p>
+
+      <h2>Changes</h2>
+      <p>These terms and the service may be updated as the product evolves. Continued use after updates means you accept the updated terms.</p>
+    </LegalPage>
+  </main>
+</BaseLayout>
