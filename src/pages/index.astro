@@ -17,7 +17,7 @@ import Sidebar from '../components/Sidebar.astro';
             <p class="text-sm font-black uppercase" style="color:var(--accent)">Waiting for target</p>
             <h2 class="mt-3 text-3xl font-black text-ink sm:text-5xl">Enter a domain to generate technical intelligence.</h2>
             <p class="mx-auto mt-4 max-w-xl text-sm leading-6 text-muted">
-              This app runs without a backend. DNS, mail policies, and common subdomains are checked from the browser; the remaining report surface is structured for future real API integrations.
+              Reports use DNS, live requests and external measurements. Metrics are marked unavailable when their source does not return data.
             </p>
           </div>
         </div>
@@ -29,7 +29,7 @@ import Sidebar from '../components/Sidebar.astro';
             </div>
             <div class="panel p-3 lg:col-span-4">
               <div class="flex items-center justify-between gap-3">
-                <h3 class="panel-title">Priority findings</h3>
+                <h3 class="panel-title">Measurement notes</h3>
                 <span id="risk-count" class="status-pill"></span>
               </div>
               <div id="risk-list" class="panel-scroll panel-scroll-sm mt-3 grid gap-2 pr-1"></div>
@@ -41,7 +41,7 @@ import Sidebar from '../components/Sidebar.astro';
               <div class="panel-head">
                 <div>
                   <h3 class="panel-title">DNS records</h3>
-                  <p class="panel-copy">DoH lookup: A, AAAA, NS, MX, TXT, SOA, CNAME, SRV, CAA.</p>
+                  <p class="panel-copy">DoH lookup: A, AAAA, NS, MX, TXT, SOA, CNAME, SRV, CAA. Bars compare the number of records returned per type.</p>
                 </div>
                 <span id="dns-count" class="status-pill status-info"></span>
               </div>
@@ -51,8 +51,8 @@ import Sidebar from '../components/Sidebar.astro';
             <div id="subdominios" class="panel overflow-hidden">
               <div class="panel-head">
                 <div>
-                  <h3 class="panel-title">Resolved subdomains</h3>
-                  <p class="panel-copy">DNS resolution over a common endpoint wordlist.</p>
+                  <h3 class="panel-title">DNS answers for common names</h3>
+                  <p class="panel-copy">Resolver answers for the names queried. Wildcard DNS may answer for more than one name.</p>
                 </div>
                 <span id="subdomain-count" class="status-pill status-info"></span>
               </div>
@@ -70,7 +70,7 @@ import Sidebar from '../components/Sidebar.astro';
               <div id="ip-inventory" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
             </div>
             <div class="panel p-3 xl:col-span-4">
-              <h3 class="panel-title">Endpoint surface</h3>
+              <h3 class="panel-title">HTTP request and DNS names</h3>
               <div id="endpoint-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
             </div>
           </section>
@@ -94,8 +94,8 @@ import Sidebar from '../components/Sidebar.astro';
             <div id="correo" class="panel p-3 xl:col-span-7">
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 class="panel-title">Mail authentication</h3>
-                  <p class="panel-copy">MX, SPF, DKIM, DMARC, MTA-STS, and TLS reporting.</p>
+                  <h3 class="panel-title">Mail DNS records</h3>
+                  <p class="panel-copy">Published mail configuration. These records do not test mail delivery or policy enforcement.</p>
                 </div>
                 <span id="mail-status" class="status-pill"></span>
               </div>
@@ -117,7 +117,7 @@ import Sidebar from '../components/Sidebar.astro';
               <div id="ports-list" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
             </div>
             <div class="panel p-3 xl:col-span-4">
-              <h3 class="panel-title">Inferred technology</h3>
+              <h3 class="panel-title">Published HTTP headers</h3>
               <div id="tech-grid" class="panel-scroll panel-scroll-md mt-3 grid gap-2 pr-1"></div>
             </div>
           </section>
@@ -128,7 +128,7 @@ import Sidebar from '../components/Sidebar.astro';
               <div id="quality-bars" class="panel-scroll panel-scroll-sm mt-3 grid gap-3 pr-1"></div>
             </div>
             <div class="panel p-3 xl:col-span-4">
-              <h3 class="panel-title">Crawler</h3>
+              <h3 class="panel-title">HTTP response summary</h3>
               <dl id="crawler-grid" class="panel-scroll panel-scroll-sm mt-3 grid gap-2 pr-1"></dl>
             </div>
             <div class="panel p-3 xl:col-span-3">
@@ -140,7 +140,7 @@ import Sidebar from '../components/Sidebar.astro';
           <section id="performance-section" class="equal-panels grid gap-3 xl:grid-cols-12">
             <div class="panel p-3 xl:col-span-7">
               <h3 class="panel-title">Core Web Vitals & Performance</h3>
-              <p class="panel-copy">Lighthouse-style performance metrics and resource breakdown.</p>
+              <p class="panel-copy">Lighthouse measurements when available, plus separately labeled HTTP observations.</p>
               <div id="performance-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
             </div>
             <div class="panel p-3 xl:col-span-5">
@@ -152,18 +152,18 @@ import Sidebar from '../components/Sidebar.astro';
 
           <section id="protocols-section" class="equal-panels grid gap-3 xl:grid-cols-12">
             <div class="panel p-3 xl:col-span-4">
-              <h3 class="panel-title">HTTP/2 & HTTP/3</h3>
-              <p class="panel-copy">Protocol negotiation and QUIC support.</p>
+              <h3 class="panel-title">Advertised HTTP alternatives</h3>
+              <p class="panel-copy">Raw Alt-Svc header from the final response, if returned.</p>
               <div id="protocols-grid" class="mt-3 grid gap-2"></div>
             </div>
             <div class="panel p-3 xl:col-span-4">
-              <h3 class="panel-title">HSTS Preload</h3>
-              <p class="panel-copy">Chrome HSTS preload list eligibility.</p>
+              <h3 class="panel-title">HSTS response header</h3>
+              <p class="panel-copy">Raw header from the final response. Preload enrollment is not checked.</p>
               <div id="hsts-preload-grid" class="mt-3 grid gap-2"></div>
             </div>
             <div class="panel p-3 xl:col-span-4">
-              <h3 class="panel-title">Redirect Chain</h3>
-              <p class="panel-copy">HTTP redirect hops from initial request.</p>
+              <h3 class="panel-title">Final HTTP Response</h3>
+              <p class="panel-copy">Worker response and Lighthouse document request shown separately when available.</p>
               <div id="redirect-chain-list" class="mt-3 grid gap-2"></div>
             </div>
           </section>
@@ -171,32 +171,32 @@ import Sidebar from '../components/Sidebar.astro';
           <section id="tls-section" class="equal-panels grid gap-3 xl:grid-cols-12">
             <div class="panel p-3 xl:col-span-6">
               <h3 class="panel-title">TLS Cipher Suites</h3>
-              <p class="panel-copy">Supported cipher suites and key exchange algorithms.</p>
+              <p class="panel-copy">TLS details returned for the reported endpoint by SSL Labs.</p>
               <div id="tls-ciphers-grid" class="mt-3 grid gap-2"></div>
             </div>
             <div class="panel p-3 xl:col-span-6">
               <h3 class="panel-title">Certificate Transparency</h3>
-              <p class="panel-copy">CT log entries and certificate history.</p>
+              <p class="panel-copy">Sample entries returned by the public CT search, not a live certificate check.</p>
               <div id="ct-logs-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
             </div>
           </section>
 
           <section id="waf-section" class="equal-panels grid gap-3 xl:grid-cols-12">
             <div class="panel p-3 xl:col-span-5">
-              <h3 class="panel-title">WAF / Firewall Detection</h3>
-              <p class="panel-copy">Web Application Firewall and DDoS protection analysis.</p>
+              <h3 class="panel-title">WAF Verification</h3>
+              <p class="panel-copy">Response headers alone do not verify WAF or DDoS protection.</p>
               <div id="waf-grid" class="mt-3 grid gap-2"></div>
             </div>
             <div class="panel p-3 xl:col-span-7">
-              <h3 class="panel-title">DNSSEC Validation</h3>
-              <p class="panel-copy">DNSSEC chain of trust verification.</p>
+              <h3 class="panel-title">DNSSEC Records</h3>
+              <p class="panel-copy">DS and DNSKEY records returned by the resolver, with registry-reported delegation when available.</p>
               <div id="dnssec-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
             </div>
           </section>
 
           <section id="cookies-section" class="panel p-3">
             <h3 class="panel-title">Cookie Analysis</h3>
-            <p class="panel-copy">Detected cookies, security flags, and privacy compliance.</p>
+            <p class="panel-copy">Whether Set-Cookie was returned on the final response. This is not a privacy or compliance audit.</p>
             <div id="cookies-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
           </section>
 
@@ -209,20 +209,20 @@ import Sidebar from '../components/Sidebar.astro';
           <section id="crawl-section" class="equal-panels grid gap-3 xl:grid-cols-2">
             <div class="panel p-3">
               <h3 class="panel-title">Robots.txt Analysis</h3>
-              <p class="panel-copy">Crawler directives and access rules.</p>
+              <p class="panel-copy">Directives published in the returned text file.</p>
               <div id="robots-grid" class="mt-3 grid gap-2"></div>
             </div>
             <div class="panel p-3">
               <h3 class="panel-title">Sitemap Analysis</h3>
-              <p class="panel-copy">XML sitemap structure and indexing coverage.</p>
+              <p class="panel-copy">HTTP response for /sitemap.xml. Search engine indexing is not measured.</p>
               <div id="sitemap-grid" class="mt-3 grid gap-2"></div>
             </div>
           </section>
 
           <section id="rank-section" class="equal-panels grid gap-3 xl:grid-cols-12">
             <div class="panel p-3 xl:col-span-5">
-              <h3 class="panel-title">Domain Rank & Reputation</h3>
-              <p class="panel-copy">Global ranking across major domain lists.</p>
+              <h3 class="panel-title">Domain Rank</h3>
+              <p class="panel-copy">Rank returned by Tranco, when available.</p>
               <div id="rank-grid" class="mt-3 grid gap-2"></div>
             </div>
             <div class="panel p-3 xl:col-span-7">
@@ -234,62 +234,62 @@ import Sidebar from '../components/Sidebar.astro';
 
           <section id="network-section" class="equal-panels grid gap-3 xl:grid-cols-12">
             <div class="panel p-3 xl:col-span-6">
-              <h3 class="panel-title">Network / ASN</h3>
-              <p class="panel-copy">Autonomous System and BGP routing information.</p>
+              <h3 class="panel-title">IP Registry & Routing</h3>
+              <p class="panel-copy">RDAP registration and RIPE RIS routing data for the queried IP, not its physical location.</p>
               <div id="network-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
             </div>
             <div class="panel p-3 xl:col-span-6">
-              <h3 class="panel-title">DNS Server Locations</h3>
-              <p class="panel-copy">Geographic distribution of authoritative nameservers.</p>
+              <h3 class="panel-title">DNS Name Servers</h3>
+              <p class="panel-copy">NS records returned by the public resolver.</p>
               <div id="ns-locations-list" class="mt-3 grid gap-2"></div>
             </div>
           </section>
 
           <section id="latency-section" class="panel p-3">
-            <h3 class="panel-title">Global Latency</h3>
-            <p class="panel-copy">Estimated response times from different geographic regions.</p>
+            <h3 class="panel-title">Measured HTTP Request Time</h3>
+            <p class="panel-copy">Elapsed time for this Worker request, including reading the response body. Chart scale: 300 ms.</p>
             <div id="latency-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-5"></div>
           </section>
 
           <section id="carbon-section" class="panel p-3">
-            <h3 class="panel-title">Carbon Footprint</h3>
-            <p class="panel-copy">Environmental impact estimation based on page weight and traffic.</p>
+            <h3 class="panel-title">Measured Page Transfer</h3>
+            <p class="panel-copy">Lighthouse transfer size. No carbon estimate is calculated.</p>
             <div id="carbon-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"></div>
           </section>
 
           <section id="accessibility-section" class="panel p-3">
             <h3 class="panel-title">Accessibility Analysis</h3>
-            <p class="panel-copy">WCAG compliance indicators and common accessibility patterns.</p>
+            <p class="panel-copy">Lighthouse audit results and counts from fetched HTML, not a WCAG certification.</p>
             <div id="accessibility-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
           </section>
 
           <section id="associated-section" class="panel p-3">
             <h3 class="panel-title">Associated / Related Domains</h3>
-            <p class="panel-copy">Registration status of the same base name across common TLDs.</p>
+            <p class="panel-copy">Common ownership is not verified.</p>
             <div id="associated-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
           </section>
 
           <section id="dns-propagation-section" class="panel p-3">
-            <h3 class="panel-title">DNS Propagation</h3>
-            <p class="panel-copy">Resolution consistency across major public DNS resolvers.</p>
+            <h3 class="panel-title">Public DNS Resolver Results</h3>
+            <p class="panel-copy">Address answers from Cloudflare and Google Public DNS. These are two resolver responses, not a global propagation check.</p>
             <div id="dns-propagation-list" class="mt-3 grid gap-2"></div>
           </section>
 
           <section id="security-txt-section" class="panel p-3">
             <h3 class="panel-title">Security.txt Details</h3>
-            <p class="panel-copy">RFC 9116 security contact and vulnerability disclosure policy.</p>
+            <p class="panel-copy">Contact and policy fields in a returned plain-text response.</p>
             <div id="security-txt-grid" class="mt-3 grid gap-2 sm:grid-cols-2"></div>
           </section>
 
           <section id="links-section" class="panel p-3">
             <h3 class="panel-title">Link Analysis</h3>
-            <p class="panel-copy">Internal/external link structure and distribution.</p>
+            <p class="panel-copy">HTTP(S) link counts by origin from the fetched HTML, not from a crawl.</p>
             <div id="links-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"></div>
           </section>
 
           <section id="data-sources" class="panel p-3">
             <h3 class="panel-title">Data Sources</h3>
-            <p class="panel-copy">Which data points come from real live APIs vs. deterministic estimates.</p>
+            <p class="panel-copy">Sources used for this report, including unavailable or cached measurements.</p>
             <div id="data-sources-grid" class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"></div>
           </section>
 
@@ -297,7 +297,7 @@ import Sidebar from '../components/Sidebar.astro';
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">Raw report</h3>
-                <p class="panel-copy">Client-generated object for debugging and future integrations.</p>
+                <p class="panel-copy">Provider results and measurements used to render this report.</p>
               </div>
             </div>
             <pre id="raw-report" class="max-h-[520px] overflow-auto p-3 text-xs leading-5 text-ink"></pre>

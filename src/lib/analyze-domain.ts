@@ -1,3 +1,4 @@
+const dnsTypeCodes = { A: 1, AAAA: 28, NS: 2, MX: 15, TXT: 16, SOA: 6, CNAME: 5, SRV: 33, CAA: 257, DS: 43, DNSKEY: 48 };
 const dnsTypes = ['A', 'AAAA', 'NS', 'MX', 'TXT', 'SOA', 'CNAME', 'SRV', 'CAA'] as const;
 const subdomainPrefixes = [
   'www',
@@ -40,9 +41,6 @@ type TcpPortProbe = {
   status: 'Open' | 'Closed' | 'Blocked' | 'Timeout' | 'Unknown';
   note: string;
 };
-
-const emptyDns = (): DnsRecords =>
-  Object.fromEntries(dnsTypes.map((type) => [type, []])) as DnsRecords;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
@@ -92,18 +90,38 @@ function isApiError(data: unknown): data is { __error: string } {
   return Boolean(data && typeof data === 'object' && '__error' in data);
 }
 
-async function fetchText(url: string, init: RequestInit = {}, timeout = 10000) {
+async function fetchText(url: string, init: RequestInit = {}, timeout = 10000, observeErrors = false) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(url, { ...init, signal: controller.signal, redirect: 'follow' });
-    if (!response.ok) return null;
-    return {
-      text: await response.text(),
+    if (!response.ok && !observeErrors) return null;
+    const observed = {
+      redirected: response.redirected,
       url: response.url,
       status: response.status,
       headers: response.headers
     };
+    const reader = response.body?.getReader();
+    if (!reader) return { ...observed, text: '', bytes: 0 };
+
+    try {
+      const decoder = new TextDecoder();
+      let bytes = 0;
+      let text = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) return { ...observed, text: text + decoder.decode(), bytes };
+        bytes += value.byteLength;
+        if (bytes > 500000) {
+          await reader.cancel().catch(() => undefined);
+          return { ...observed, text: null, bytes: null };
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+    } catch {
+      return { ...observed, text: null, bytes: null };
+    }
   } catch {
     return null;
   } finally {
@@ -111,22 +129,26 @@ async function fetchText(url: string, init: RequestInit = {}, timeout = 10000) {
   }
 }
 
-async function queryDns(name: string, type: DnsType | 'DS' | 'DNSKEY' | 'DMARC' | 'DKIM' | 'TLSRPT' | 'MTASTS') {
+async function queryDns(name: string, type: DnsType | 'DS' | 'DNSKEY' | 'DMARC' | 'DKIM' | 'TLSRPT' | 'MTASTS', resolver: 'cloudflare' | 'google' = 'cloudflare') {
   const dnsType =
     type === 'DMARC' || type === 'DKIM' || type === 'TLSRPT' || type === 'MTASTS' ? 'TXT' : type;
-  const url = new URL('https://cloudflare-dns.com/dns-query');
+  const url = new URL(resolver === 'google' ? 'https://dns.google/resolve' : 'https://cloudflare-dns.com/dns-query');
   url.searchParams.set('name', name);
   url.searchParams.set('type', dnsType);
   const data = await fetchJson(url.toString(), { headers: { accept: 'application/dns-json' } }, 8000);
-  if (isApiError(data)) return [];
-  return (data?.Answer || [])
-    .filter((answer: { data?: string }) => answer.data)
-    .map((answer: { data: string }) => answer.data.replace(/^"|"$/g, '')) as string[];
+  if (data?.Status === 3 && !data.TC) return [];
+  if (data?.Status !== 0 || data.TC || (data.Answer != null && !Array.isArray(data.Answer))) return null;
+  return (data.Answer || [])
+    .filter((answer: { type: number; data?: string }) => answer.type === dnsTypeCodes[dnsType] && typeof answer.data === 'string')
+    .map((answer: { data: string }) => dnsType === 'TXT' ? answer.data.replace(/^"|"$/g, '') : answer.data) as string[];
 }
 
 async function getDnsRecords(domain: string) {
-  const entries = await Promise.all(dnsTypes.map(async (type) => [type, await queryDns(domain, type)]));
-  return { ...emptyDns(), ...Object.fromEntries(entries) } as DnsRecords;
+  const entries = await Promise.all(dnsTypes.map(async (type) => [type, await queryDns(domain, type)] as const));
+  return {
+    dns: Object.fromEntries(entries.map(([type, records]) => [type, records ?? []] as const)) as DnsRecords,
+    dnsUnavailable: entries.filter(([, records]) => records === null).map(([type]) => type)
+  };
 }
 
 async function discoverSubdomains(domain: string, limit = 6, includeAAAA = false) {
@@ -137,13 +159,15 @@ async function discoverSubdomains(domain: string, limit = 6, includeAAAA = false
       includeAAAA ? queryDns(host, 'AAAA') : Promise.resolve([]),
       queryDns(host, 'CNAME')
     ]);
-    const records = [...a, ...aaaa, ...cname];
-    return records.length ? { host, records, type: cname.length ? 'CNAME' : aaaa.length ? 'AAAA' : 'A' } : null;
+    const addresses = [...(a ?? []), ...(aaaa ?? [])];
+    const records = [...new Set([...addresses, ...(cname ?? [])])];
+    const types = [a?.length ? 'A' : null, aaaa?.length ? 'AAAA' : null, cname?.length ? 'CNAME' : null].filter(Boolean);
+    return records.length ? { host, records, types, addresses } : null;
   });
-  return (await Promise.all(checks)).filter(Boolean);
+  return (await Promise.all(checks)).filter((item) => item !== null);
 }
 
-async function getMailPolicies(domain: string, dns: DnsRecords, dkimSelectors = ['default', 'google']) {
+async function getMailPolicies(domain: string, dns: DnsRecords, dnsUnavailable: DnsType[], dkimSelectors = ['default', 'google']) {
   const txt = dns.TXT || [];
   const dkimChecks = dkimSelectors.map((selector) => queryDns(`${selector}._domainkey.${domain}`, 'DKIM'));
   const [dmarc, mtaSts, tlsRpt, ...dkimResults] = await Promise.all([
@@ -152,29 +176,17 @@ async function getMailPolicies(domain: string, dns: DnsRecords, dkimSelectors = 
     queryDns(`_smtp._tls.${domain}`, 'TLSRPT'),
     ...dkimChecks
   ]);
-  const spf = txt.find((record) => record.includes('v=spf1')) || 'Not found';
-  const dkimRecords = dkimResults.flat().filter((record) => record.includes('v=DKIM1'));
-  const dmarcRecord = dmarc.find((record) => record.includes('v=DMARC1')) || 'Not found';
-  const mtaStsRecord = mtaSts.find((record) => record.includes('v=STSv1')) || 'Not found';
-  const tlsRptRecord = tlsRpt.find((record) => record.includes('v=TLSRPTv1')) || 'Not found';
-  const hasRejectDmarc = /p\s*=\s*(reject|quarantine)/i.test(dmarcRecord);
-  const score = clamp(
-    (spf !== 'Not found' ? 25 : 0) +
-      (dkimRecords.length ? 25 : 0) +
-      (dmarcRecord !== 'Not found' ? 20 : 0) +
-      (hasRejectDmarc ? 20 : 0) +
-      (mtaStsRecord !== 'Not found' ? 5 : 0) +
-      (tlsRptRecord !== 'Not found' ? 5 : 0),
-    0,
-    100
-  );
+  const spf = txt.find((record) => /^v=spf1(?:\s|$)/i.test(record)) || (dnsUnavailable.includes('TXT') ? 'Unavailable' : 'Not found');
+  const dkimRecords = dkimResults.filter((records) => records?.some((record) => /^v=DKIM1(?:;|\s|$)/i.test(record)));
+  const dmarcRecord = dmarc?.find((record) => /^v=DMARC1(?:;|\s|$)/i.test(record)) || (dmarc === null ? 'Unavailable' : 'Not found');
+  const mtaStsRecord = mtaSts?.find((record) => /^v=STSv1(?:;|\s|$)/i.test(record)) || (mtaSts === null ? 'Unavailable' : 'Not found');
+  const tlsRptRecord = tlsRpt?.find((record) => /^v=TLSRPTv1(?:;|\s|$)/i.test(record)) || (tlsRpt === null ? 'Unavailable' : 'Not found');
 
   return {
-    score,
     SPF: spf,
-    DKIM: dkimRecords.length ? `${dkimRecords.length} selector(s) published` : 'Not found',
+    DKIM: dkimRecords.length ? `${dkimRecords.length} selector(s) published` : dkimResults.some((records) => records === null) ? 'Unavailable for some selectors' : 'Not found for tested selectors',
     DMARC: dmarcRecord,
-    MX: dns.MX?.join(', ') || 'Not found',
+    MX: dns.MX.join(', ') || (dnsUnavailable.includes('MX') ? 'Unavailable' : 'Not found'),
     MTA_STS: mtaStsRecord,
     TLS_RPT: tlsRptRecord
   };
@@ -182,13 +194,19 @@ async function getMailPolicies(domain: string, dns: DnsRecords, dkimSelectors = 
 
 async function getRdap(domain: string) {
   const data = await fetchJson(`https://rdap.org/domain/${encodeURIComponent(domain)}`, {}, 10000);
-  return isApiError(data) ? null : data;
+  return data?.objectClassName === 'domain' ? data : null;
 }
 
-async function getIpGeo(ip: string | null) {
+async function getIpRegistration(ip: string | null) {
   if (!ip) return null;
-  const data = await fetchJson(`https://ipapi.co/${ip}/json/`, {}, 8000);
-  return isApiError(data) ? null : data;
+  const data = await fetchJson(`https://rdap.org/ip/${encodeURIComponent(ip)}`, {}, 8000);
+  return data?.objectClassName === 'ip network' ? data : null;
+}
+
+async function getRoutingInfo(ip: string | null) {
+  if (!ip) return null;
+  const data = await fetchJson(`https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`, {}, 8000);
+  return data?.status === 'ok' && data.data && typeof data.data === 'object' ? data.data : null;
 }
 
 async function getCrtSh(domain: string) {
@@ -198,25 +216,8 @@ async function getCrtSh(domain: string) {
 }
 
 async function getArchiveData(domain: string) {
-  const [available, cdxCount, first] = await Promise.all([
-    fetchJson(`https://archive.org/wayback/available?url=${encodeURIComponent(domain)}`, {}, 10000),
-    fetchText(
-      `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}&output=json&limit=0&showNumPages=true`,
-      {},
-      10000
-    ),
-    fetchJson(
-      `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}&output=json&limit=1&fl=timestamp&filter=statuscode:200`,
-      {},
-      10000
-    )
-  ]);
-  const firstClean = isApiError(first) ? null : first;
-  return {
-    available: isApiError(available) ? null : available,
-    totalSnapshots: cdxCount?.text ? Number.parseInt(cdxCount.text, 10) : null,
-    firstTimestamp: Array.isArray(firstClean) && firstClean[1]?.[0] ? firstClean[1][0] : null
-  };
+  const data = await fetchJson(`https://archive.org/wayback/available?url=${encodeURIComponent(domain)}`, {}, 10000);
+  return data?.archived_snapshots && typeof data.archived_snapshots === 'object' ? data : null;
 }
 
 async function getUrlhaus(domain: string) {
@@ -278,7 +279,7 @@ async function getPageSpeed(
   url.searchParams.set('key', apiKey);
   url.searchParams.set(
     'fields',
-    'lighthouseResult(categories,audits),loadingExperience(metrics),originLoadingExperience(metrics)'
+    'lighthouseResult(finalUrl,finalDisplayedUrl,fetchTime,categories,audits),loadingExperience(metrics),originLoadingExperience(metrics)'
   );
 
   const cacheKey = new Request(`https://domaindoctor.cache/pagespeed/${strategy}/${domain}`);
@@ -345,13 +346,12 @@ async function getPageSpeed(
 }
 
 async function getHttpSurface(domain: string) {
-  const startedAt = Date.now();
-  const response = await fetchText(`https://${domain}/`, {}, 12000);
+  const startedAt = performance.now();
+  const response = await fetchText(`https://${domain}/`, {}, 12000, true);
   if (!response) return null;
   const headers = Object.fromEntries(response.headers.entries());
-  const html = response.text.slice(0, 500000);
-  const bytes = new TextEncoder().encode(response.text).length;
-  return { ...response, headers, html, durationMs: Date.now() - startedAt, bytes };
+  const html = /^text\/html(?:;|$)/i.test(headers['content-type'] ?? '') ? response.text : null;
+  return { ...response, headers, html, durationMs: Math.round(performance.now() - startedAt) };
 }
 
 async function getTrancoRank(domain: string) {
@@ -455,15 +455,15 @@ async function scanTcpPorts(domain: string, env: Record<string, string | undefin
 }
 
 async function getRobots(domain: string) {
-  return fetchText(`https://${domain}/robots.txt`, {}, 8000);
+  return fetchText(`https://${domain}/robots.txt`, {}, 8000, true);
 }
 
 async function getSitemap(domain: string) {
-  return fetchText(`https://${domain}/sitemap.xml`, {}, 10000);
+  return fetchText(`https://${domain}/sitemap.xml`, {}, 10000, true);
 }
 
 async function getSecurityTxt(domain: string) {
-  return fetchText(`https://${domain}/.well-known/security.txt`, {}, 8000);
+  return fetchText(`https://${domain}/.well-known/security.txt`, {}, 8000, true);
 }
 
 function parseRobots(text = '') {
@@ -475,21 +475,7 @@ function parseRobots(text = '') {
   const allow = lines.filter((line) => /^allow:/i.test(line));
   const sitemaps = lines.filter((line) => /^sitemap:/i.test(line));
   const agents = lines.filter((line) => /^user-agent:/i.test(line));
-  const aiCrawlerRules = /gptbot|google-extended|ccbot|claudebot|anthropic-ai|perplexitybot/i.test(text);
-  return { lines, disallow, allow, sitemaps, agents, aiCrawlerRules };
-}
-
-function parseSitemap(text = '') {
-  const urls = text.match(/<url>/gi) || [];
-  const sitemaps = text.match(/<sitemap>/gi) || [];
-  const lastmods = text.match(/<lastmod>/gi) || [];
-  return {
-    urls: urls.length,
-    sitemaps: sitemaps.length,
-    lastmods: lastmods.length,
-    compressed: false,
-    format: text.includes('<sitemapindex') ? 'XML sitemap index' : text.includes('<urlset') ? 'XML urlset' : 'Unknown'
-  };
+  return { disallow, allow, sitemaps, agents };
 }
 
 function formatValue(value: unknown): string {
@@ -505,19 +491,6 @@ function formatValue(value: unknown): string {
 
 function pair(data: Record<string, unknown>) {
   return Object.fromEntries(Object.entries(data).map(([key, value]) => [key, formatValue(value)]));
-}
-
-function getMeta(html: string, name: string) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const patterns = [
-    new RegExp(`<meta[^>]+(?:name|property)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'i'),
-    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:name|property)=["']${escaped}["']`, 'i')
-  ];
-  return patterns.map((pattern) => html.match(pattern)?.[1]).find(Boolean) || 'Not found';
-}
-
-function hasTag(html: string, pattern: RegExp) {
-  return pattern.test(html) ? 'Present' : 'Not found';
 }
 
 function lighthouseScores(psi: any) {
@@ -539,7 +512,11 @@ function scoreBreakdown(mobile: any, desktop: any) {
 
 function auditValue(psi: any, id: string) {
   const audit = psi?.data?.lighthouseResult?.audits?.[id] || psi?.lighthouseResult?.audits?.[id];
-  return audit?.displayValue || audit?.scoreDisplayMode || 'Not available';
+  if (!audit || ['error', 'notApplicable', 'manual'].includes(audit.scoreDisplayMode)) return 'Not available';
+  if (audit.displayValue) return audit.displayValue;
+  if (typeof audit.numericValue === 'number') return `${audit.numericValue} ${audit.numericUnit || ''}`.trim();
+  if (audit.scoreDisplayMode === 'binary' && (audit.score === 0 || audit.score === 1)) return audit.score === 1 ? 'Passed (Lighthouse)' : 'Failed (Lighthouse)';
+  return 'Not available';
 }
 
 function auditNumeric(psi: any, id: string) {
@@ -549,168 +526,117 @@ function auditNumeric(psi: any, id: string) {
 
 function cruxMetric(psi: any, metric: string) {
   const source = psi?.data || psi;
-  const field = source?.loadingExperience?.metrics?.[metric] || source?.originLoadingExperience?.metrics?.[metric];
-  if (!field) return null;
-  if (typeof field.percentile === 'number') return `${field.percentile}${metric.includes('CLS') ? '' : ' ms'} (${field.category || 'field data'})`;
-  return field.category || null;
+  const page = source?.loadingExperience?.metrics?.[metric];
+  const field = typeof page?.percentile === 'number' ? page : source?.originLoadingExperience?.metrics?.[metric];
+  if (typeof field?.percentile !== 'number') return null;
+  const value = metric === 'CUMULATIVE_LAYOUT_SHIFT_SCORE' ? field.percentile / 100 : `${field.percentile} ms`;
+  return `${value} (${field === page ? 'page' : 'origin'}${field.category ? `, ${field.category}` : ''})`;
 }
 
-function statusFromHeader(headers: Record<string, string>, header: string) {
-  const value = headers[header.toLowerCase()];
-  return [Boolean(value), value || 'Not found'] as const;
+function statusFromHeader(headers: Record<string, string> | null, header: string) {
+  if (!headers) return [null, 'Not available'] as const;
+  const key = header.toLowerCase();
+  return [Object.hasOwn(headers, key), headers[key] ?? 'Not returned'] as const;
 }
 
-function dnsHealth(dns: DnsRecords, subdomains: any[], rdap: any) {
+function dnsHealth(dns: DnsRecords, dnsUnavailable: DnsType[], subdomains: any[], rdap: any) {
   const hasSpf = dns.TXT.some((record) => record.includes('v=spf1'));
   return pair({
-    'A records': dns.A.length,
-    'AAAA records': dns.AAAA.length,
-    'Name servers': dns.NS.length,
-    'Mail exchangers': dns.MX.length,
-    'TXT records': dns.TXT.length,
-    'CAA policy': dns.CAA.length ? `${dns.CAA.length} record(s)` : 'Not published',
-    'SPF at root': hasSpf ? 'Published' : 'Not found',
-    DNSSEC: rdap?.secureDNS?.delegationSigned === true ? 'signedDelegation' : rdap?.secureDNS ? 'unsigned' : 'Unknown',
+    'A records': dnsUnavailable.includes('A') ? null : dns.A.length,
+    'AAAA records': dnsUnavailable.includes('AAAA') ? null : dns.AAAA.length,
+    'Name servers': dnsUnavailable.includes('NS') ? null : dns.NS.length,
+    'Mail exchangers': dnsUnavailable.includes('MX') ? null : dns.MX.length,
+    'TXT records': dnsUnavailable.includes('TXT') ? null : dns.TXT.length,
+    'CAA policy': dnsUnavailable.includes('CAA') ? 'Unavailable' : dns.CAA.length ? `${dns.CAA.length} record(s)` : 'Not published',
+    'SPF at root': dnsUnavailable.includes('TXT') ? 'Unavailable' : hasSpf ? 'Published' : 'Not found',
+    DNSSEC: rdap?.secureDNS?.delegationSigned === true ? 'signedDelegation' : rdap?.secureDNS?.delegationSigned === false ? 'unsigned' : 'Unknown',
     'Resolved subdomains': subdomains.length,
-    'Zone posture': dns.NS.length >= 2 && dns.A.length + dns.AAAA.length > 0 ? 'Operational' : 'Needs review'
   });
 }
 
-function hasMeaningfulMeta(value: string) {
-  return value !== 'Not found' && value.trim().length > 20;
+type HtmlElement = { getAttribute(name: string): string | null };
+interface HtmlParser {
+  on(selector: string, handler: { element?(element: HtmlElement): void; text?(chunk: { text: string }): void }): HtmlParser;
+  transform(response: Response): Response;
 }
+const WorkerHtmlParser = (globalThis as typeof globalThis & { HTMLRewriter?: new () => HtmlParser }).HTMLRewriter;
 
-function countMatches(html: string, pattern: RegExp) {
-  return (html.match(pattern) || []).length;
-}
+async function inspectHtml(html: string, pageUrl: string) {
+  if (!WorkerHtmlParser) return null;
+  const selectors = {
+    headings: 'h1,h2,h3,h4,h5,h6',
+    h1: 'h1',
+    images: 'img',
+    imagesWithAlt: 'img[alt]',
+    lazyImages: 'img[loading="lazy" i]',
+    formControls: 'input,select,textarea',
+    forms: 'form',
+    scripts: 'script',
+    asyncScripts: 'script[async],script[defer]',
+    stylesheets: 'link[rel~="stylesheet" i]',
+    preloads: 'link[rel~="preload" i]',
+    preconnects: 'link[rel~="preconnect" i]',
+    structuredData: 'script[type="application/ld+json" i]',
+    hreflang: 'link[rel~="alternate" i][hreflang]'
+  } as const;
+  const counts = Object.fromEntries(Object.keys(selectors).map((key) => [key, 0])) as Record<keyof typeof selectors, number>;
+  const meta = new Map<string, string>();
+  const links: { href: string; nofollow: boolean }[] = [];
+  let title = '';
+  let canonical: string | null = null;
+  let baseHref: string | null = null;
+  let lang: string | null = null;
+  let icon: string | null = null;
+  let manifest: string | null = null;
 
-function htmlQualitySignals(html: string, headers: Record<string, string>) {
-  const images = countMatches(html, /<img\b/gi);
-  const imagesWithAlt = countMatches(html, /<img\b(?=[^>]*\salt=)/gi);
-  const inputs = countMatches(html, /<(input|select|textarea)\b/gi);
-  const labelledInputs = countMatches(html, /<(input|select|textarea)\b(?=[^>]*(aria-label|aria-labelledby|id=))/gi);
-  const headings = countMatches(html, /<h[1-6]\b/gi);
-  const h1 = countMatches(html, /<h1\b/gi);
-  const hasLang = /<html\b[^>]*\slang=["'][^"']+["']/i.test(html);
-  const hasMain = /<(main|[^>]+role=["']main["'])/i.test(html);
-  const title = html.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim() || '';
-  const metaDescription = getMeta(html, 'description');
-  const canonical = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)?.[1] || '';
-  const viewport = /<meta[^>]+name=["']viewport["']/i.test(html);
-  const robotsMeta = getMeta(html, 'robots');
-  const robotsMetaBad = /noindex|nofollow/i.test(robotsMeta);
-  const structuredData = countMatches(html, /<script[^>]+type=["']application\/ld\+json["']/gi);
-  const hreflang = countMatches(html, /<link[^>]+rel=["']alternate["'][^>]+hreflang=/gi);
-  const links = countMatches(html, /<a\b[^>]+href=/gi);
-  const externalLinks = countMatches(html, /href=["']https?:\/\//gi);
-  const relativeLinks = countMatches(html, /href=["'](\/|#|\?)/gi);
-  const scripts = countMatches(html, /<script\b/gi);
-  const asyncScripts = countMatches(html, /<script\b(?=[^>]*(async|defer))/gi);
-  const stylesheets = countMatches(html, /<link[^>]+rel=["']stylesheet["']/gi);
-  const preloads = countMatches(html, /<link[^>]+rel=["']preload["']/gi);
-  const preconnects = countMatches(html, /<link[^>]+rel=["']preconnect["']/gi);
-  const lazyImages = countMatches(html, /<img\b(?=[^>]*loading=["']lazy["'])/gi);
-  const forms = countMatches(html, /<form\b/gi);
-  const mixedContent = /http:\/\/(?!localhost|127\.0\.0\.1)/i.test(html);
-  const hasHsts = Boolean(headers['strict-transport-security']);
-  const hasCsp = Boolean(headers['content-security-policy']);
-  const hasFrame = Boolean(headers['x-frame-options'] || headers['frame-options']);
-  const hasReferrer = Boolean(headers['referrer-policy']);
-  const hasContentTypeOptions = Boolean(headers['x-content-type-options']);
-  const hasPermissionsPolicy = Boolean(headers['permissions-policy']);
-  const altCoverage = images ? Math.round((imagesWithAlt / images) * 100) : 100;
-  const labelCoverage = inputs ? Math.round((labelledInputs / inputs) * 100) : 100;
+  try {
+    const parser = new WorkerHtmlParser();
+    for (const [key, selector] of Object.entries(selectors) as [keyof typeof selectors, string][]) {
+      parser.on(selector, { element() { counts[key]++; } });
+    }
+    await parser
+      .on('title', { text(chunk) { title += chunk.text; } })
+      .on('meta[content]', { element(element) {
+        const name = (element.getAttribute('name') ?? element.getAttribute('property'))?.toLowerCase();
+        if (name && !meta.has(name)) meta.set(name, element.getAttribute('content') ?? '');
+      } })
+      .on('html[lang]', { element(element) { lang ??= element.getAttribute('lang'); } })
+      .on('link[rel~="canonical" i][href]', { element(element) { canonical ??= element.getAttribute('href'); } })
+      .on('link[rel~="icon" i][href]', { element(element) { icon ??= element.getAttribute('href'); } })
+      .on('link[rel~="manifest" i][href]', { element(element) { manifest ??= element.getAttribute('href'); } })
+      .on('base[href]', { element(element) { baseHref ??= element.getAttribute('href'); } })
+      .on('a[href]', { element(element) {
+        links.push({
+          href: element.getAttribute('href') ?? '',
+          nofollow: (element.getAttribute('rel') ?? '').toLowerCase().split(/\s+/).includes('nofollow')
+        });
+      } })
+      .transform(new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
+      .arrayBuffer();
 
-  return {
-    images,
-    imagesWithAlt,
-    inputs,
-    labelledInputs,
-    headings,
-    h1,
-    hasLang,
-    hasMain,
-    title,
-    metaDescription,
-    canonical,
-    viewport,
-    robotsMeta,
-    robotsMetaBad,
-    structuredData,
-    hreflang,
-    links,
-    externalLinks,
-    relativeLinks,
-    scripts,
-    asyncScripts,
-    stylesheets,
-    preloads,
-    preconnects,
-    lazyImages,
-    forms,
-    mixedContent,
-    hasHsts,
-    hasCsp,
-    hasFrame,
-    hasReferrer,
-    hasContentTypeOptions,
-    hasPermissionsPolicy,
-    altCoverage,
-    labelCoverage
-  };
-}
-
-function backendQualityScores(html: string, headers: Record<string, string>, http: any, signals = htmlQualitySignals(html, headers)) {
-  if (!html && !http) {
+    const page = new URL(pageUrl);
+    const base = URL.parse(baseHref ?? pageUrl, page) ?? page;
+    let sameOrigin = 0;
+    let otherOrigin = 0;
+    let nofollow = 0;
+    const outboundHosts = new Set<string>();
+    for (const link of links) {
+      const url = URL.parse(link.href, base);
+      if (link.nofollow) nofollow++;
+      if (url?.protocol !== 'http:' && url?.protocol !== 'https:') continue;
+      if (url.origin === page.origin) sameOrigin++;
+      else {
+        otherOrigin++;
+        outboundHosts.add(url.hostname);
+      }
+    }
     return {
-      accessibility: null,
-      bestPractices: null,
-      seo: null
+      ...counts, title: title.trim(), canonical, lang, icon, manifest, meta,
+      anchors: links.length, sameOrigin, otherOrigin, nofollow, outboundHosts: outboundHosts.size
     };
+  } catch {
+    return null;
   }
-
-  const accessibility = clamp(
-    35 +
-      (signals.hasLang ? 12 : 0) +
-      (signals.hasMain ? 10 : 0) +
-      (signals.headings ? 8 : 0) +
-      (signals.altCoverage >= 80 ? 18 : signals.altCoverage >= 50 ? 9 : 0) +
-      (signals.labelCoverage >= 80 ? 15 : 5) +
-      (signals.viewport ? 7 : 0) +
-      (html ? 5 : 0),
-    0,
-    100
-  );
-
-  const bestPractices = clamp(
-    30 +
-      (http?.status && http.status < 400 ? 10 : 0) +
-      (signals.hasHsts ? 12 : 0) +
-      (signals.hasCsp ? 12 : 0) +
-      (signals.hasFrame ? 8 : 0) +
-      (signals.hasReferrer ? 8 : 0) +
-      (signals.hasContentTypeOptions ? 8 : 0) +
-      (!signals.mixedContent ? 12 : 0) +
-      (headers['server'] && !headers['x-powered-by'] ? 5 : 0),
-    0,
-    100
-  );
-
-  const seo = clamp(
-    25 +
-      (signals.title.length >= 8 ? 15 : 0) +
-      (hasMeaningfulMeta(signals.metaDescription) ? 18 : 0) +
-      (signals.canonical ? 10 : 0) +
-      (signals.viewport ? 10 : 0) +
-      (!signals.robotsMetaBad ? 10 : 0) +
-      (signals.structuredData ? 8 : 0) +
-      (signals.altCoverage >= 70 ? 10 : 4) +
-      (signals.links > 0 ? 4 : 0),
-    0,
-    100
-  );
-
-  return { accessibility, bestPractices, seo };
 }
 
 export async function analyzeDomain(input: string, env: Record<string, string | undefined> = {}) {
@@ -729,9 +655,9 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     .map((selector) => selector.trim())
     .filter(Boolean)
     .slice(0, analysisDepth === 'full' ? 6 : 2);
-  const dns = await getDnsRecords(domain);
-  const primaryIp = dns.A[0] || null;
-  const [psiMobile, psiDesktop] = await Promise.all([
+  const { dns, dnsUnavailable } = await getDnsRecords(domain);
+  const primaryIp = dns.A[0] ?? dns.AAAA[0] ?? null;
+  const pageSpeed = Promise.all([
     getPageSpeed(domain, 'mobile', env.PAGESPEED_API_KEY, { timeoutMs: pageSpeedTimeoutMs }),
     getPageSpeed(domain, 'desktop', env.PAGESPEED_API_KEY, {
       allowLive: runDesktopPageSpeed,
@@ -741,7 +667,10 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
   const [
     subdomains,
     rdap,
-    geo,
+    ipRegistration,
+    routingInfo,
+    googleV4,
+    googleV6,
     ct,
     archive,
     urlhaus,
@@ -758,7 +687,10 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
   ] = await Promise.all([
     discoverSubdomains(domain, subdomainProbeLimit, includeSubdomainAAAA),
     getRdap(domain),
-    getIpGeo(primaryIp),
+    getIpRegistration(primaryIp),
+    getRoutingInfo(primaryIp),
+    queryDns(domain, 'A', 'google'),
+    queryDns(domain, 'AAAA', 'google'),
     getCrtSh(domain),
     analysisDepth === 'full' ? getArchiveData(domain) : Promise.resolve(null),
     getUrlhaus(domain),
@@ -773,38 +705,34 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     queryDns(domain, 'DS'),
     queryDns(domain, 'DNSKEY')
   ]);
-  const mail = await getMailPolicies(domain, dns, dkimSelectors);
-  const robotsParsed = parseRobots(robots?.text || '');
-  const sitemapParsed = parseSitemap(sitemap?.text || '');
+  const [mail, [psiMobile, psiDesktop]] = await Promise.all([getMailPolicies(domain, dns, dnsUnavailable, dkimSelectors), pageSpeed]);
+  const robotsParsed = /^text\/plain(?:;|$)/i.test(robots?.headers.get('content-type') ?? '') && robots?.status === 200 && robots.text !== null
+    ? parseRobots(robots.text) : null;
   const psi = psiMobile?.data?.lighthouseResult ? psiMobile : psiDesktop?.data?.lighthouseResult ? psiDesktop : null;
+  const lighthouse = psi?.data?.lighthouseResult;
+  const lighthouseUrl = lighthouse?.finalDisplayedUrl ?? lighthouse?.finalUrl;
+  const lighthouseRequests = lighthouse?.audits?.['network-requests']?.details?.items;
+  const lighthouseDocument = lighthouseUrl && Array.isArray(lighthouseRequests)
+    ? lighthouseRequests.find((item) => item.resourceType === 'Document' && item.url === lighthouseUrl)
+    : null;
   const pageSpeedErrors = [psiMobile, psiDesktop]
     .filter((result) => result?.error)
     .map((result) => `${result.strategy}: ${result.error}`);
-  const pageWeightBytes = auditNumeric(psi, 'total-byte-weight') || http?.bytes || null;
-  const pageWeightMb = pageWeightBytes ? pageWeightBytes / 1024 / 1024 : null;
-  const co2PerVisit = pageWeightMb ? pageWeightMb * 0.081 : null;
-  const sslEndpoint = sslLabs?.endpoints?.[0];
+  const pageWeightBytes = auditNumeric(psi, 'total-byte-weight');
+  const sslEndpoint = sslLabs?.status === 'READY' ? sslLabs.endpoints?.[0] : null;
   const sslDetails = sslEndpoint?.details;
+  const leafId = sslDetails?.certChains?.find((chain: { noSni?: boolean }) => !chain.noSni)?.certIds?.[0];
+  const leafCert = leafId ? sslLabs?.certs?.find((cert: { id: string }) => cert.id === leafId) : null;
+  const suites: { protocol: number; list: { name: string }[] }[] = Array.isArray(sslDetails?.suites) ? sslDetails.suites : [];
   const scores = lighthouseScores(psi);
-  if (scores.performance == null && http?.durationMs) {
-    scores.performance = clamp(Math.round(100 - http.durationMs / 35 - (http.bytes || 0) / 60000), 20, 90);
-  }
   const headers = http?.headers || {};
-  const html = http?.html || '';
-  const signals = htmlQualitySignals(html, headers);
-  const fallbackScores = backendQualityScores(html, headers, http, signals);
-  if (scores.accessibility == null) scores.accessibility = fallbackScores.accessibility;
-  if (scores.bestPractices == null) scores.bestPractices = fallbackScores.bestPractices;
-  if (scores.seo == null) scores.seo = fallbackScores.seo;
+  const html = http?.html != null && http.url ? await inspectHtml(http.html, http.url) : null;
   const scoresByStrategy = scoreBreakdown(psiMobile, psiDesktop);
-  const availableScores = [scores.performance, scores.accessibility, scores.bestPractices, scores.seo, mail.score].filter(
-    (score): score is number => typeof score === 'number'
-  );
-  const overall = availableScores.length ? Math.round(availableScores.reduce((sum, score) => sum + score, 0) / availableScores.length) : null;
+  const availableScores = Object.values(scores).filter((score): score is number => score !== null);
+  const overall = availableScores.length === 4 ? Math.round(availableScores.reduce((sum, score) => sum + score, 0) / 4) : null;
   const issuerNames = [...new Set(ct.map((entry: any) => entry.issuer_name).filter(Boolean))].slice(0, 5);
   const certNames = [...new Set(ct.flatMap((entry: any) => String(entry.name_value || '').split('\n')).filter(Boolean))].slice(0, 80);
-  const rootIps = [...new Set([...dns.A, ...dns.AAAA, ...subdomains.flatMap((item: any) => item.records)])].slice(0, 30);
-  const observatoryTests = observatory?.tests;
+  const rootIps = [...new Set([...dns.A, ...dns.AAAA, ...subdomains.flatMap((item) => item.addresses)])].slice(0, 30);
 
   const whois = pair({
     Registrar: rdap?.entities?.find((entity: any) => entity.roles?.includes('registrar'))?.vcardArray?.[1]?.find((row: any[]) => row[0] === 'fn')?.[3],
@@ -812,123 +740,111 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
     Updated: rdap?.events?.find((event: any) => event.eventAction === 'last changed')?.eventDate,
     Expires: rdap?.events?.find((event: any) => event.eventAction === 'expiration')?.eventDate,
     Status: rdap?.status?.join(', '),
-    DNSSEC: rdap?.secureDNS?.delegationSigned === true ? 'signedDelegation' : rdap?.secureDNS ? 'unsigned' : 'Unknown',
+    DNSSEC: rdap?.secureDNS?.delegationSigned === true ? 'signedDelegation' : rdap?.secureDNS?.delegationSigned === false ? 'unsigned' : 'Unknown',
     TLD: `.${domain.split('.').at(-1)}`,
     'Name servers': dns.NS.join(', ') || 'Not available',
     'Data source': rdap ? 'Real (RDAP)' : 'Unavailable'
   });
 
+  const networkInfo = pair({
+    'Queried IP': primaryIp,
+    'Registered network name': ipRegistration?.name,
+    'Registration handle': ipRegistration?.handle,
+    'First IP in registered range': ipRegistration?.startAddress,
+    'Last IP in registered range': ipRegistration?.endAddress,
+    'Registry country code': ipRegistration?.country,
+    'Registration source': ipRegistration ? 'IP RDAP registry record' : null,
+    'Announced prefix (RIPE RIS)': routingInfo?.prefix,
+    'Origin ASNs (RIPE RIS)': routingInfo?.asns
+  });
   const server = pair({
-    ISP: geo?.org,
-    City: geo?.city,
-    Country: geo?.country_name,
-    'Country code': geo?.country_code,
-    Timezone: geo?.timezone,
-    IPv4: primaryIp,
-    ASN: geo?.asn,
-    Network: geo?.network,
-    Server: headers.server || 'Not exposed',
-    CDN: headers['cf-ray'] ? 'Cloudflare' : headers['x-served-by'] ? 'Fastly-like edge' : 'Not detected',
-    'Data source': geo ? 'Real (ipapi.co + HTTP headers)' : 'HTTP/DNS only'
+    'IPv4 DNS answer': dns.A[0],
+    'IPv6 DNS answer': dns.AAAA[0],
+    'Registered IP network': ipRegistration?.name,
+    'Server response header': headers.server,
+    'X-Powered-By response header': headers['x-powered-by']
   });
 
+  const securityTxtBody = securityTxt?.status === 200 && /^text\/plain(?:;|$)/i.test(securityTxt.headers.get('content-type') ?? '') ? securityTxt.text : null;
   const report = {
     domain,
     generatedAt: new Date().toISOString(),
     overall,
     scores,
     scoresByStrategy,
-    primaryScoreStrategy: psi?.strategy || 'fallback',
-    provider: server.CDN,
+    primaryScoreStrategy: psi?.strategy ?? null,
     registrar: whois.Registrar,
-    location: [server.City, server.Country, server['Country code'], server.Timezone],
-    dns,
+    dns: Object.fromEntries(dnsTypes.map((type) => [type, dnsUnavailable.includes(type) ? null : dns[type]])),
+    dnsUnavailable,
     subdomains,
-    dnsHealth: dnsHealth(dns, subdomains, rdap),
+    dnsHealth: dnsHealth(dns, dnsUnavailable, subdomains, rdap),
     ipInventory: rootIps,
     endpointSurface: [
-      { label: 'Website', url: `https://${domain}/`, status: http ? 'Fetched by backend' : 'Fetch failed' },
-      ...subdomains.map((item: any) => ({ label: item.host.split('.')[0], url: `https://${item.host}/`, status: 'DNS candidate' }))
+      { label: 'HTTP request', url: `https://${domain}/`, status: http ? `Final HTTP ${http.status}` : 'No HTTP response' },
+      ...subdomains.map((item) => ({ label: 'DNS lookup', url: item.host, status: 'DNS answer returned' }))
     ],
-    txtClassification: pair({
-      SPF: dns.TXT.filter((record) => record.includes('v=spf1')).length,
-      DKIM: dns.TXT.filter((record) => record.includes('v=DKIM1')).length,
-      DMARC: dns.TXT.filter((record) => record.includes('v=DMARC1')).length,
-      Verification: dns.TXT.filter((record) => /verification|google-site|MS=/i.test(record)).length,
-      Other: dns.TXT.length
-    }),
     whois,
     ssl: pair({
-      Valid: ct.length ? 'Observed in CT logs' : 'Not available',
-      Issuer: issuerNames.join(', ') || 'Not available',
-      Algorithm: sslDetails?.key?.alg || 'Not available',
-      'Minimum TLS': sslDetails?.protocols?.at(-1)?.name || 'Not available',
-      'Recommended TLS': sslDetails?.protocols?.some((protocol: any) => protocol.name === 'TLS 1.3') ? 'TLS 1.3 supported' : 'TLS 1.3 not observed',
-      'Certificate expiry': ct[0]?.not_after || 'Not available',
-      SAN: certNames.slice(0, 12).join(', ') || `DNS:${domain}`,
+      'Certificate transparency': ct.length ? 'Entries observed (not a validity check)' : 'Not available',
+      'Issuers in CT results': issuerNames.join(', ') || null,
+      'Reported endpoint IP': sslEndpoint?.ipAddress,
+      'Leaf certificate key algorithm (SSL Labs)': leafCert?.keyAlg,
+      'Protocols reported by SSL Labs': sslDetails?.protocols?.map((protocol: any) => `${protocol.name} ${protocol.version}`).join(', '),
+      'Names observed in CT': certNames.slice(0, 12).join(', ') || null,
       'Observatory grade': observatory?.scan?.grade,
-      'Observatory score': typeof observatory?.scan?.score === 'number' ? `${observatory.scan.score}/100` : 'N/A',
-      Fingerprint: sslDetails?.cert?.sha256Hash || 'Not available',
+      'Observatory score': observatory?.scan?.score,
+      'Leaf certificate SHA-256 fingerprint (SSL Labs)': leafCert?.sha256Hash,
       'SSL Labs grade': sslEndpoint?.grade,
-      'Data source': sslLabs ? 'Real (SSL Labs cached + crt.sh)' : ct.length ? 'Real (crt.sh)' : 'Unavailable'
+      'SSL Labs result status': sslLabs?.status,
+      'CT data source': ct.length ? 'crt.sh' : null
     }),
     headers: [
-      ['Strict-Transport-Security', ...statusFromHeader(headers, 'strict-transport-security')],
-      ['Content-Security-Policy', ...statusFromHeader(headers, 'content-security-policy')],
-      ['X-Frame-Options', ...statusFromHeader(headers, 'x-frame-options')],
-      ['Referrer-Policy', ...statusFromHeader(headers, 'referrer-policy')],
-      ['Permissions-Policy', ...statusFromHeader(headers, 'permissions-policy')],
-      ['X-Content-Type-Options', ...statusFromHeader(headers, 'x-content-type-options')],
-      ['Cross-Origin-Opener-Policy', ...statusFromHeader(headers, 'cross-origin-opener-policy')]
+      ['Strict-Transport-Security', ...statusFromHeader(http ? headers : null, 'strict-transport-security')],
+      ['Content-Security-Policy', ...statusFromHeader(http ? headers : null, 'content-security-policy')],
+      ['X-Frame-Options', ...statusFromHeader(http ? headers : null, 'x-frame-options')],
+      ['Referrer-Policy', ...statusFromHeader(http ? headers : null, 'referrer-policy')],
+      ['Permissions-Policy', ...statusFromHeader(http ? headers : null, 'permissions-policy')],
+      ['X-Content-Type-Options', ...statusFromHeader(http ? headers : null, 'x-content-type-options')],
+      ['Cross-Origin-Opener-Policy', ...statusFromHeader(http ? headers : null, 'cross-origin-opener-policy')]
     ],
     threats: pair({
-      'URLhaus status': urlhaus?.query_status === 'no_results' ? 'Clean' : urlhaus?.query_status || 'Unavailable',
-      'Malware URLs': urlhaus?.urls_online ?? 'Not available',
+      'URLhaus status': urlhaus?.query_status === 'no_results' ? 'No entries returned by URLhaus' : urlhaus?.query_status || 'Unavailable',
+      'Online URLs reported by URLhaus': urlhaus?.urls_online,
       'Blocklist source': urlhaus ? 'abuse.ch URLhaus (real)' : 'Unavailable',
-      Phishing: 'Not tested',
-      Firewall: headers['cf-ray'] ? 'Cloudflare edge detected' : 'Not detected'
     }),
     mail,
     crawler: pair({
-      'Final URL': http?.url || `https://${domain}/`,
-      'HTTP status': http?.status,
-      Redirects: 'Followed by fetch, full chain unavailable in Workers',
-      'Robots.txt': 'See crawl section',
-      Sitemap: 'See crawl section',
-      'Linked pages': html ? (html.match(/<a\s/gi) || []).length : 'Not available'
+      'Requested URL': `https://${domain}/`,
+      'Final response URL': http?.url,
+      'Final response status': http?.status,
+      'Fetch followed a redirect': http?.redirected,
+      'Anchor elements with href in fetched HTML': html?.anchors
     }),
     server,
     ports: tcpScan.results.length
-      ? tcpScan.results.map((result) => [String(result.port), result.service, result.status, result.note])
-      : [
-          ['TCP scan', 'Worker', tcpScan.enabled ? 'No ports configured' : 'Disabled', 'Set WORKER_TCP_SCAN=true and TCP_SCAN_PORTS to enable lightweight TCP probing'],
-          ['53', 'DNS', dns.NS.length ? 'NS records found' : 'No NS records', 'DNS records only, not a TCP port scan']
-        ],
+      ? tcpScan.results.map((result) => [String(result.port), 'TCP', result.status === 'Closed' ? 'Connection failed' : result.status, result.note])
+      : [['TCP check', 'TCP', 'Not tested', 'No port measurements collected']],
     extras: pair({
-      'Security.txt': 'See Security.txt section',
-      Cookies: 'See Cookies section',
-      'Social tags': 'See Social / Meta section',
-      Carbon: 'Requires page weight model',
-      'Linked pages': html ? (html.match(/<a\s/gi) || []).length : 'Not available',
-      'TXT records': dns.TXT.length,
-      'Root IPs': dns.A.length + dns.AAAA.length,
-      'Endpoint probes': subdomains.length + 1
+      'TXT records returned': dnsUnavailable.includes('TXT') ? null : dns.TXT.length,
+      'IPv4 records returned': dnsUnavailable.includes('A') ? null : dns.A.length,
+      'IPv6 records returned': dnsUnavailable.includes('AAAA') ? null : dns.AAAA.length
     }),
     tech: pair({
-      CDN: server.CDN,
-      Runtime: headers['x-powered-by'] || 'Not exposed',
-      Framework: headers['x-nextjs-cache'] ? 'Next.js signal' : html.includes('astro-island') ? 'Astro signal' : 'Not detected',
-      Analytics: /gtag|google-analytics|plausible|matomo/i.test(html) ? 'Analytics signal detected' : 'Not detected',
-      'Image CDN': /image|cdn/i.test(headers['server'] || '') ? 'Possible' : 'Not detected',
-      'WAF mode': headers['cf-ray'] ? 'Cloudflare edge detected' : 'Not detected'
+      Server: headers.server,
+      'X-Powered-By': headers['x-powered-by'],
+      'X-Nextjs-Cache': headers['x-nextjs-cache'],
+      'Content-Type': headers['content-type']
     }),
     risks: [
-      !headers['strict-transport-security'] && { level: 'High', title: 'HSTS header missing', detail: 'Set Strict-Transport-Security for production HTTPS domains.' },
-      mail.score < 70 && { level: 'Medium', title: 'Mail authentication is incomplete', detail: 'Review SPF, DKIM, DMARC, MTA-STS, and TLS-RPT records.' },
+      http?.url?.startsWith('https:') && !Object.hasOwn(headers, 'strict-transport-security') && {
+        level: 'Info',
+        title: 'No HSTS header in the final HTTPS response',
+        detail: http.url
+      },
       psi == null && {
-        level: env.PAGESPEED_API_KEY ? 'High' : 'Medium',
+        level: 'Info',
         title: env.PAGESPEED_API_KEY ? 'Lighthouse/PageSpeed data unavailable' : 'PageSpeed API key not configured',
-        detail: pageSpeedErrors.join(' | ') || 'Set PAGESPEED_API_KEY in Cloudflare to run real Lighthouse audits.'
+        detail: pageSpeedErrors.join(' | ') || 'No Lighthouse audit was returned.'
       }
     ].filter(Boolean),
     dataSourcesUsed: {
@@ -937,7 +853,7 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
       'Subdomain AAAA probes': includeSubdomainAAAA ? 'Enabled' : 'Disabled',
       'DKIM selectors checked': dkimSelectors.join(', ') || 'None',
       'TCP port scan': tcpScan.enabled ? `Enabled (${tcpScan.results.length} port(s), ${tcpScan.timeoutMs}ms timeout)` : 'Disabled',
-      DNS: 'Real (Cloudflare DoH)',
+      DNS: dnsUnavailable.length === dnsTypes.length ? 'Unavailable' : dnsUnavailable.length ? `Partial (Cloudflare DoH; unavailable: ${dnsUnavailable.join(', ')})` : 'Real (Cloudflare DoH)',
       Subdomains: 'Real (Cloudflare DoH)',
       'Mail policies': 'Real (Cloudflare DoH)',
       'HTTP headers': http ? 'Real (server fetch)' : 'Unavailable',
@@ -946,257 +862,201 @@ export async function analyzeDomain(input: string, env: Record<string, string | 
         : env.PAGESPEED_API_KEY
           ? `Unavailable (${pageSpeedErrors.join(' | ') || 'unknown error'})`
           : 'Skipped (PAGESPEED_API_KEY not configured)',
-      'Performance fallback': !psi && http ? 'Derived from backend fetch latency and HTML size' : 'Not used',
-      'Accessibility fallback': !psi && http ? 'Derived from backend HTML audit' : 'Not used',
-      'Best Practices fallback': !psi && http ? 'Derived from backend header/HTML audit' : 'Not used',
-      'SEO fallback': !psi && http ? 'Derived from backend HTML/meta audit' : 'Not used',
-      'IP Geolocation': geo ? 'Real (ipapi.co)' : 'Unavailable',
+      'IP registration': ipRegistration ? 'Real (RDAP)' : 'Unavailable',
+      'BGP announcements': routingInfo ? 'Real (RIPEstat / RIS)' : 'Unavailable',
+      'Second DNS resolver': googleV4 === null && googleV6 === null ? 'Unavailable' : 'Real (Google Public DNS)',
       WHOIS: rdap ? 'Real (RDAP)' : 'Unavailable',
       'Certificate Transparency': ct.length ? 'Real (crt.sh)' : 'Unavailable',
       'Archive / Wayback': archive ? 'Real (web.archive.org)' : 'Unavailable',
       'Security Observatory': observatory?.scan ? 'Real (Mozilla Observatory)' : 'Unavailable',
       'Threat Intel': urlhaus ? 'Real (abuse.ch URLhaus)' : 'Unavailable',
-      'SSL Labs': sslLabs ? 'Real cached scan (SSL Labs)' : 'Unavailable',
+      'SSL Labs': sslEndpoint ? 'Real (SSL Labs completed scan)' : sslLabs?.status ? `Unavailable (${sslLabs.status})` : 'Unavailable',
       'Robots.txt': robots ? 'Real (server fetch)' : 'Unavailable',
       Sitemap: sitemap ? 'Real (server fetch)' : 'Unavailable',
       'Security.txt': securityTxt ? 'Real (server fetch)' : 'Unavailable',
-      Ports: 'Requires dedicated TCP scanner'
+      Ports: tcpScan.results.length ? 'Measured from the Worker; application services not identified' : 'Not tested'
     },
-    redirectChain: [{ url: `https://${domain}/`, status: http?.status || 'Fetch failed', target: http?.url || null }],
+    httpResponse: pair({
+      'Requested URL': `https://${domain}/`,
+      'Final response URL (Worker)': http?.url,
+      'Final response status (Worker)': http?.status,
+      'Fetch followed a redirect (Worker)': http?.redirected,
+      'Document URL (Lighthouse)': lighthouseDocument?.url,
+      'Document HTTP status (Lighthouse)': lighthouseDocument?.statusCode,
+      'Lighthouse audit time': lighthouse?.fetchTime
+    }),
     httpProtocols: pair({
-      'HTTP/1.1': 'Not exposed by fetch API',
-      'HTTP/2': 'Not exposed by fetch API',
-      'HTTP/3': 'Not exposed by fetch API',
-      'ALPN negotiation': 'Not available on Cloudflare Workers',
       'Alt-Svc header': headers['alt-svc']
     }),
     hstsPreload: pair({
-      'HSTS enabled': headers['strict-transport-security'] ? 'Yes' : 'No',
-      'Max-age': headers['strict-transport-security'],
-      includeSubDomains: headers['strict-transport-security']?.includes('includeSubDomains') ? 'Yes' : 'No',
-      'preload directive': headers['strict-transport-security']?.includes('preload') ? 'Present' : 'Not present',
-      'Chrome preload list': 'Not tested',
-      'Eligible for preload': 'Requires hstspreload.org validation'
+      'Strict-Transport-Security header': headers['strict-transport-security']
     }),
     ctLogs: pair({
-      'CT compliance': ct.length ? 'Entries found in public logs' : 'Not available',
-      'Log entries found': ct.length,
-      'Earliest entry': ct.at(-1)?.not_before,
-      'Latest entry': ct[0]?.not_before,
+      'Log entries returned': ct.length || null,
       'Issuing CAs observed': issuerNames.join(', '),
-      'Known certificates': ct.length
+      'Result limit': 100
     }),
     dnssecValidation: pair({
-      Status: rdap?.secureDNS?.delegationSigned === true || dsRecords.length ? 'signedDelegation' : rdap?.secureDNS ? 'unsigned' : 'Unknown',
-      'DS record': dsRecords.length ? dsRecords.join(', ') : rdap?.secureDNS?.dsData?.length ? 'Present in RDAP' : 'Not found',
+      'Signed delegation reported by registry': rdap?.secureDNS?.delegationSigned,
+      'DS records returned by resolver': dsRecords,
       'DNSKEY algorithm': rdap?.secureDNS?.keyData?.[0]?.algorithm,
-      DNSKEY: dnskeyRecords.length ? `${dnskeyRecords.length} DNSKEY record(s)` : 'Not found',
-      'Chain of trust': dsRecords.length && dnskeyRecords.length ? 'DS and DNSKEY observed via DoH' : 'Partial validation only'
+      'DNSKEY records returned by resolver': dnskeyRecords?.length ?? (dnskeyRecords === null ? null : 0)
     }),
     domainRank: pair({
-      'Tranco rank': trancoRank ? `#${trancoRank}` : 'Not ranked or unavailable',
-      'PageSpeed source': psi ? 'Available' : 'Unavailable',
-      'Domain age': whois.Created !== 'Not available' ? `Since ${whois.Created}` : 'Not available',
-      Category: 'Not classified',
-      'Global traffic trend': 'Not tested'
+      'Tranco rank': trancoRank ? `#${trancoRank}` : null
     }),
     archiveHistory: pair({
-      'Available in Wayback': archive?.available?.archived_snapshots?.closest?.available ? 'Yes' : 'No',
-      'Total snapshots': archive?.totalSnapshots,
-      'First snapshot timestamp': archive?.firstTimestamp,
-      'Latest snapshot': archive?.available?.archived_snapshots?.closest?.url,
-      'Closest timestamp': archive?.available?.archived_snapshots?.closest?.timestamp,
-      'Wayback URL': `https://web.archive.org/web/*/${domain}`
+      'Wayback snapshot returned': archive ? archive.archived_snapshots.closest?.available === true : null,
+      'Closest snapshot URL': archive?.archived_snapshots.closest?.url,
+      'Closest timestamp': archive?.archived_snapshots.closest?.timestamp
     }),
     socialTags: pair({
-      'SEO score source': psi ? 'Lighthouse' : http ? 'Backend heuristic from HTML/meta' : 'Unavailable',
-      'SEO score': scores.seo != null ? `${scores.seo}/100` : null,
-      'Document title': signals.title || 'Not found',
-      'Title length': signals.title ? `${signals.title.length} characters` : null,
-      'og:title': getMeta(html, 'og:title'),
-      'og:description': getMeta(html, 'og:description'),
-      'og:image': getMeta(html, 'og:image'),
-      'twitter:card': getMeta(html, 'twitter:card'),
-      'canonical URL': signals.canonical || 'Not found',
-      'meta description': signals.metaDescription,
-      'Meta description length': signals.metaDescription !== 'Not found' ? `${signals.metaDescription.length} characters` : null,
-      'Robots meta': signals.robotsMeta,
-      'Structured data blocks': signals.structuredData,
-      'Hreflang alternates': signals.hreflang,
-      'Viewport meta': signals.viewport ? 'Present' : 'Not found',
-      favicon: hasTag(html, /<link[^>]+rel=["'][^"']*icon/i),
-      'manifest.json': hasTag(html, /<link[^>]+rel=["']manifest/i)
+      'Document title': html?.title,
+      'og:title': html?.meta.get('og:title'),
+      'og:description': html?.meta.get('og:description'),
+      'og:image': html?.meta.get('og:image'),
+      'twitter:card': html?.meta.get('twitter:card'),
+      'Canonical link href': html?.canonical,
+      'Meta description': html?.meta.get('description'),
+      'Robots meta': html?.meta.get('robots'),
+      'JSON-LD script elements': html?.structuredData,
+      'Hreflang link elements': html?.hreflang,
+      'Viewport meta': html?.meta.get('viewport'),
+      'Icon link href': html?.icon,
+      'Manifest link href': html?.manifest
     }),
     sitemapAnalysis: pair({
-      Status: sitemap ? `Fetched (${sitemap.status})` : 'Not found',
-      'URL tested': `https://${domain}/sitemap.xml`,
-      'Pages indexed': sitemapParsed.urls,
-      'Nested sitemaps': sitemapParsed.sitemaps,
-      'Last modified entries': sitemapParsed.lastmods,
-      Format: sitemapParsed.format,
-      'Final URL': sitemap?.url
+      'Requested URL': `https://${domain}/sitemap.xml`,
+      'Final response URL': sitemap?.url,
+      'HTTP status': sitemap?.status,
+      'Content-Type': sitemap?.headers.get('content-type'),
+      'Response body bytes': sitemap?.bytes
     }),
     robotsAnalysis: pair({
-      Status: robots ? `Fetched (${robots.status})` : 'Not found',
-      'User-agent rules': robotsParsed.agents.length,
-      'Disallow paths': robotsParsed.disallow.slice(0, 12).join(', ') || 'None',
-      'Allow paths': robotsParsed.allow.slice(0, 12).join(', ') || 'None',
-      'Sitemap reference': robotsParsed.sitemaps.join(', ') || 'Not found',
-      'Blocks AI crawlers': robotsParsed.aiCrawlerRules ? 'Yes' : 'No',
-      'Final URL': robots?.url
+      'HTTP status': robots?.status,
+      'User-Agent directives': robotsParsed?.agents.join(', '),
+      'Disallow directives (first 12)': robotsParsed?.disallow.slice(0, 12).join(', '),
+      'Allow directives (first 12)': robotsParsed?.allow.slice(0, 12).join(', '),
+      'Sitemap directives': robotsParsed?.sitemaps.join(', '),
+      'Final response URL': robots?.url
     }),
     cookieAnalysis: pair({
-      'Set-Cookie headers': headers['set-cookie'] ? 'Present' : 'Not exposed/present',
-      'Secure flag': headers['set-cookie']?.includes('Secure') ? 'Present in exposed header' : 'Not available',
-      'HttpOnly flag': headers['set-cookie']?.includes('HttpOnly') ? 'Present in exposed header' : 'Not available',
-      'SameSite attribute': headers['set-cookie']?.includes('SameSite') ? 'Present in exposed header' : 'Not available'
+      'Set-Cookie header in final response': http ? (Object.hasOwn(headers, 'set-cookie') ? 'Present' : 'Not returned') : null
     }),
-    associatedDomains: [{ domain: `*.${domain}`, registered: false, sameOwner: 'Not tested - requires registry lookups per TLD' }],
-    nsLocations: dns.NS.map((ns) => ({ ns, location: 'Not geolocated', ipv4: 'Not resolved' })),
+    associatedDomains: pair({ 'Domain ownership': 'Not verified' }),
+    nameServers: dnsUnavailable.includes('NS') ? null : dns.NS,
     wafDetection: pair({
-      'WAF detected': headers['cf-ray'] ? 'Cloudflare signal detected' : 'Not detected',
-      Provider: headers['cf-ray'] ? 'Cloudflare' : 'Not detected',
-      Evidence: headers['cf-ray'] ? 'cf-ray response header' : 'No WAF-specific headers found',
-      'DDoS protection': headers['cf-ray'] ? 'Likely Cloudflare edge' : 'Not tested'
+      'WAF enabled': 'Not verified',
+      'CF-Ray response header': headers['cf-ray'],
+      'DDoS protection': 'Not tested'
     }),
     carbonDetail: pair({
-      'CO2 per visit': co2PerVisit ? `${co2PerVisit.toFixed(3)} g` : 'Not calculated',
-      'Page weight': pageWeightBytes ? `${(pageWeightBytes / 1024).toFixed(0)} KiB` : auditValue(psi, 'total-byte-weight'),
-      'Energy per visit': pageWeightMb ? `${(pageWeightMb * 0.0006).toFixed(5)} kWh` : 'Not calculated',
-      'Monthly CO2 (10K visits)': co2PerVisit ? `${((co2PerVisit * 10000) / 1000).toFixed(2)} kg` : 'Not calculated',
-      'Green hosting': 'Not tested'
+      'Page transfer size (Lighthouse)': pageWeightBytes != null ? `${(pageWeightBytes / 1024).toFixed(0)} KiB` : null,
+      'Carbon emissions': 'Not measured'
     }),
-    latencyRegions: [{ region: 'Cloudflare Worker -> origin', latency: http?.durationMs ?? null }],
+    latencyRegions: [{ region: 'Worker request and body read', latency: http?.bytes != null ? http.durationMs : null }],
     tlsCiphers: pair({
-      'TLS source': sslLabs ? 'SSL Labs cached scan' : 'Unavailable',
+      'TLS source': sslEndpoint ? 'SSL Labs completed scan' : 'Unavailable',
       'SSL Labs status': sslLabs?.status,
       'Endpoint IP': sslEndpoint?.ipAddress,
-      'TLS 1.3 ciphers': sslDetails?.suites?.list?.filter((suite: any) => suite.protocol === 772).map((suite: any) => suite.name).slice(0, 8).join(', '),
-      'TLS 1.2 ciphers': sslDetails?.suites?.list?.filter((suite: any) => suite.protocol === 771).map((suite: any) => suite.name).slice(0, 8).join(', '),
-      'Forward secrecy': sslDetails?.forwardSecrecy ? 'Supported' : 'Not confirmed',
-      'Key exchange': sslDetails?.key?.alg,
+      'TLS 1.3 ciphers': suites.find((group) => group.protocol === 772)?.list?.map((suite) => suite.name),
+      'TLS 1.2 ciphers': suites.find((group) => group.protocol === 771)?.list?.map((suite) => suite.name),
       'SSL Labs grade': sslEndpoint?.grade,
-      'OCSP stapling': sslDetails?.ocspStapling ? 'Enabled' : 'Not enabled / unknown',
-      'Certificate chain': ct.length ? 'CT entries observed, chain not validated' : 'Not tested'
+      'OCSP stapling reported by SSL Labs': sslDetails?.ocspStapling
     }),
     serverFeatures: pair({
-      'Best Practices score source': psi ? 'Lighthouse' : http ? 'Backend heuristic from headers/HTML' : 'Unavailable',
+      'Best Practices score source': psi ? 'Lighthouse' : 'Unavailable',
       'Best Practices score': scores.bestPractices != null ? `${scores.bestPractices}/100` : null,
-      Compression: headers['content-encoding'],
+      'Content-Encoding': headers['content-encoding'],
       'Cache-Control': headers['cache-control'],
-      HSTS: signals.hasHsts ? 'Present' : 'Not found',
-      CSP: signals.hasCsp ? 'Present' : 'Not found',
-      'Frame protection': signals.hasFrame ? 'Present' : 'Not found',
-      'Referrer policy': signals.hasReferrer ? 'Present' : 'Not found',
-      'Content type sniffing protection': signals.hasContentTypeOptions ? 'Present' : 'Not found',
-      'Permissions policy': signals.hasPermissionsPolicy ? 'Present' : 'Not found',
-      'Mixed content signals': signals.mixedContent ? 'Detected' : 'Not detected',
+      'Strict-Transport-Security': headers['strict-transport-security'],
+      'Content-Security-Policy': headers['content-security-policy'],
+      'X-Frame-Options': headers['x-frame-options'],
+      'Referrer-Policy': headers['referrer-policy'],
+      'X-Content-Type-Options': headers['x-content-type-options'],
+      'Permissions-Policy': headers['permissions-policy'],
       'X-Powered-By': headers['x-powered-by'],
       'Server timing': headers['server-timing'],
       'Content-Type': headers['content-type']
     }),
     performanceMetrics: pair({
       'Lighthouse source': psi ? `PageSpeed Insights ${psi.strategy}${psi.cached ? ' cached' : ''}` : 'Unavailable',
-      'Selected Lighthouse strategy': psi?.strategy || 'Fallback only',
+      'Selected Lighthouse strategy': psi?.strategy || 'Unavailable',
       'Mobile scores': Object.entries(scoresByStrategy.mobile)
         .map(([key, value]) => `${key}: ${value ?? 'N/A'}`)
         .join(', '),
       'Desktop scores': Object.entries(scoresByStrategy.desktop)
         .map(([key, value]) => `${key}: ${value ?? 'N/A'}`)
         .join(', '),
-      'PageSpeed error': psi ? 'None' : pageSpeedErrors.join(' | ') || 'Unknown',
-      'Performance score source': psi ? 'Lighthouse' : http ? 'Backend heuristic' : 'Unavailable',
+      'PageSpeed provider messages': pageSpeedErrors.join(' | ') || null,
+      'Performance score source': psi ? 'Lighthouse' : 'Unavailable',
       'PageSpeed mobile': psiMobile?.data ? (psiMobile.cached ? 'Fetched from cache' : 'Fetched live') : psiMobile?.error,
       'PageSpeed desktop': psiDesktop?.data ? (psiDesktop.cached ? 'Fetched from cache' : 'Fetched live') : psiDesktop?.error,
-      'API key configured': env.PAGESPEED_API_KEY ? 'Yes' : 'No',
-      'Desktop live audit enabled': runDesktopPageSpeed ? 'Yes' : 'No',
-      'PageSpeed timeout budget': `${Math.round(pageSpeedTimeoutMs / 1000)}s`,
       'Field LCP': cruxMetric(psi, 'LARGEST_CONTENTFUL_PAINT_MS'),
       'Field CLS': cruxMetric(psi, 'CUMULATIVE_LAYOUT_SHIFT_SCORE'),
       'Field FCP': cruxMetric(psi, 'FIRST_CONTENTFUL_PAINT_MS'),
       'Field INP': cruxMetric(psi, 'INTERACTION_TO_NEXT_PAINT'),
       'Largest Contentful Paint': auditValue(psi, 'largest-contentful-paint'),
-      'First Input Delay': auditValue(psi, 'max-potential-fid'),
+      'Maximum potential FID (lab)': auditValue(psi, 'max-potential-fid'),
       'Cumulative Layout Shift': auditValue(psi, 'cumulative-layout-shift'),
       'First Contentful Paint': auditValue(psi, 'first-contentful-paint'),
-      'Time to First Byte': auditValue(psi, 'server-response-time'),
+      'Server response time (Lighthouse lab)': auditValue(psi, 'server-response-time'),
       'Total Blocking Time': auditValue(psi, 'total-blocking-time'),
       'Speed Index': auditValue(psi, 'speed-index'),
       Interactive: auditValue(psi, 'interactive'),
       Requests: auditValue(psi, 'network-requests'),
       'Transfer size': auditValue(psi, 'total-byte-weight'),
-      'Backend fetch latency': http?.durationMs ? `${http.durationMs} ms` : null,
-      'Fetched HTML bytes': http?.bytes ? `${http.bytes} bytes` : null,
-      'DOM links': signals.links,
-      'Relative links': signals.relativeLinks,
-      'External links': signals.externalLinks,
-      'Image tags': signals.images,
-      'Lazy images': signals.lazyImages,
-      'Script tags': signals.scripts,
-      'Async/defer scripts': signals.asyncScripts,
-      'Stylesheets': signals.stylesheets,
-      Preloads: signals.preloads,
-      Preconnects: signals.preconnects
+      'Worker fetch and body read': http?.bytes != null ? `${http.durationMs} ms` : null,
+      'Decoded HTTP response body bytes': http?.bytes,
+      'Anchor elements with href': html?.anchors,
+      'Image elements': html?.images,
+      'Images declaring lazy loading': html?.lazyImages,
+      'Script elements': html?.scripts,
+      'Scripts declaring async or defer': html?.asyncScripts,
+      'Stylesheet link elements': html?.stylesheets,
+      'Preload link elements': html?.preloads,
+      'Preconnect link elements': html?.preconnects
     }),
     accessibilityAnalysis: pair({
-      'Lighthouse source': psi ? `PageSpeed Insights ${psi.strategy}` : 'Unavailable',
-      'Score source': psi ? 'Lighthouse' : http ? 'Backend heuristic from HTML' : 'Unavailable',
+      'Lighthouse source': psi ? `PageSpeed Insights ${psi.strategy}` : null,
       'Accessibility score': scores.accessibility != null ? `${scores.accessibility}/100` : null,
-      'ARIA landmarks': auditValue(psi, 'landmark-one-main'),
-      'Alt text coverage': auditValue(psi, 'image-alt'),
-      'Color contrast': auditValue(psi, 'color-contrast'),
-      'Heading hierarchy': auditValue(psi, 'heading-order'),
-      'Form labels': auditValue(psi, 'label'),
-      'Language declared': auditValue(psi, 'html-has-lang'),
-      'HTML lang attribute': signals.hasLang ? 'Present' : 'Not found',
-      'Main landmark': signals.hasMain ? 'Present' : 'Not found',
-      Headings: signals.headings,
-      'H1 count': signals.h1,
-      Images: signals.images,
-      'Images with alt': signals.imagesWithAlt,
-      'Backend alt coverage': `${signals.altCoverage}%`,
-      'Form controls': signals.inputs,
-      Forms: signals.forms,
-      'Backend label signal': `${signals.labelCoverage}%`,
-      'Viewport meta': signals.viewport ? 'Present' : 'Not found',
-      'WCAG source': psi ? 'Real Lighthouse accessibility audits' : http ? 'Backend heuristic, not full WCAG' : 'Unavailable'
+      'Main landmark audit': auditValue(psi, 'landmark-one-main'),
+      'Image alt attribute audit': auditValue(psi, 'image-alt'),
+      'Color contrast audit': auditValue(psi, 'color-contrast'),
+      'Heading hierarchy audit': auditValue(psi, 'heading-order'),
+      'Form label audit': auditValue(psi, 'label'),
+      'HTML lang attribute': html?.lang,
+      'Heading elements': html?.headings,
+      'H1 elements': html?.h1,
+      'Image elements': html?.images,
+      'Image elements with an alt attribute': html?.imagesWithAlt,
+      'Input, select, and textarea elements': html?.formControls,
+      'Form elements': html?.forms
     }),
-    networkInfo: pair({
-      ASN: geo?.asn,
-      'AS Organization': geo?.org,
-      'Network block': geo?.network,
-      'IP address': primaryIp,
-      City: geo?.city,
-      Region: geo?.region,
-      Country: geo?.country_name,
-      Coordinates: geo?.latitude && geo?.longitude ? `${geo.latitude}, ${geo.longitude}` : null,
-      Timezone: geo?.timezone,
-      'Data source': geo ? 'Real (ipapi.co)' : 'Unavailable'
-    }),
+    networkInfo,
     linkAnalysis: pair({
-      'Total links': signals.links,
-      'Relative/internal links': signals.relativeLinks,
-      'Same-page or query links': html ? countMatches(html, /href=["'](#|\?)/gi) : null,
-      'Absolute links': signals.externalLinks,
-      'Internal links': html ? Math.max(signals.links - signals.externalLinks + countMatches(html, new RegExp(`href=["']https?:\\/\\/(www\\.)?${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi')), 0) : null,
-      'External links': signals.externalLinks,
-      'Broken links detected': 'Requires crawler backend',
-      'Nofollow links': html ? countMatches(html, /rel=["'][^"']*nofollow/gi) : null,
-      'Canonical URL': signals.canonical || 'Not found',
-      'Hreflang links': signals.hreflang,
-      'Outbound domains': 'Requires crawler backend'
+      'Anchor elements with href': html?.anchors,
+      'Same-origin HTTP(S) links': html?.sameOrigin,
+      'Other-origin HTTP(S) links': html?.otherOrigin,
+      'Anchor elements with rel=nofollow': html?.nofollow,
+      'Distinct hostnames in other-origin links': html?.outboundHosts,
+      'Canonical link href': html?.canonical,
+      'Hreflang link elements': html?.hreflang
     }),
     securityTxtDetail: pair({
-      Status: securityTxt ? `Fetched (${securityTxt.status})` : 'Not found',
+      'HTTP status': securityTxt?.status,
       Location: `https://${domain}/.well-known/security.txt`,
-      Contact: securityTxt?.text.match(/^Contact:\s*(.+)$/im)?.[1],
-      Expires: securityTxt?.text.match(/^Expires:\s*(.+)$/im)?.[1],
-      Encryption: securityTxt?.text.match(/^Encryption:\s*(.+)$/im)?.[1],
-      Policy: securityTxt?.text.match(/^Policy:\s*(.+)$/im)?.[1],
-      'Preferred languages': securityTxt?.text.match(/^Preferred-Languages:\s*(.+)$/im)?.[1],
+      Contact: securityTxtBody?.match(/^Contact:\s*(.+)$/im)?.[1],
+      Expires: securityTxtBody?.match(/^Expires:\s*(.+)$/im)?.[1],
+      Encryption: securityTxtBody?.match(/^Encryption:\s*(.+)$/im)?.[1],
+      Policy: securityTxtBody?.match(/^Policy:\s*(.+)$/im)?.[1],
+      'Preferred languages': securityTxtBody?.match(/^Preferred-Languages:\s*(.+)$/im)?.[1],
       'Final URL': securityTxt?.url
     }),
-    dnsPropagation: [{ server: 'Cloudflare DoH', location: 'Global', status: dns.A.length || dns.AAAA.length ? 'Resolved' : 'No address records', ip: dns.A[0] || dns.AAAA[0] || 'Not resolved' }]
+    dnsPropagation: [
+      { server: 'Cloudflare DoH', v4: dnsUnavailable.includes('A') ? null : dns.A, v6: dnsUnavailable.includes('AAAA') ? null : dns.AAAA },
+      { server: 'Google Public DNS', v4: googleV4, v6: googleV6 }
+    ]
   };
 
   return report;
