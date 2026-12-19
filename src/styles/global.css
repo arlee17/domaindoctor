@@ -333,12 +333,6 @@
 }
 
 @layer components {
-  .cookie-banner {
-    @apply fixed bottom-4 right-4 z-40 w-[min(22rem,calc(100vw-2rem))] rounded-xl border p-4 shadow-2xl;
-    background: var(--panel);
-    border-color: var(--line);
-  }
-
   .legal-content {
     @apply space-y-5 text-sm leading-7;
     color: var(--muted);

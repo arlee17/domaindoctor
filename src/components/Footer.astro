@@ -6,13 +6,6 @@
     <a href="/privacy/" class="font-semibold text-ink transition hover:text-[color:var(--accent)]">Privacy</a>
     <a href="/cookies/" class="font-semibold text-ink transition hover:text-[color:var(--accent)]">Cookies</a>
     <a href="/terms/" class="font-semibold text-ink transition hover:text-[color:var(--accent)]">Terms</a>
-    <button
-      class="font-semibold text-ink transition hover:text-[color:var(--accent)]"
-      type="button"
-      data-cookie-settings
-    >
-      Cookie settings
-    </button>
     <span aria-hidden="true">·</span>
     <span>Created and maintained by <a
       href="https://arlee.dev"
@@ -31,9 +24,3 @@
     >
   </div>
 </footer>
-
-<script>
-  document.querySelector('[data-cookie-settings]')?.addEventListener('click', () => {
-    document.dispatchEvent(new CustomEvent('domaindoctor:open-cookie-preferences'));
-  });
-</script>

@@ -3,24 +3,19 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import LegalPage from '../../components/LegalPage.astro';
 ---
 
-<BaseLayout title="Cookie policy · DomainDoctor" description="Cookie policy for DomainDoctor and GA4 analytics." app={false}>
+<BaseLayout title="Cookie policy · DomainDoctor" description="Cookie policy for DomainDoctor and cookieless Matomo analytics." app={false}>
   <main class="min-h-screen bg-app text-ink">
     <LegalPage eyebrow="Cookies" title="Cookie policy">
       <h2>Cookie approach</h2>
-      <p>DomainDoctor uses a minimal consent banner in the bottom-right corner. Analytics is disabled by default and is only loaded if you accept.</p>
+      <p>DomainDoctor uses Matomo to measure page visits and link clicks without setting analytics cookies.</p>
 
       <h2>Essential local storage</h2>
       <ul>
-        <li><code>domaindoctor:cookie-consent</code>: stores whether you accepted or rejected analytics.</li>
         <li><code>domaindoctor:theme</code>: stores your light/dark theme preference.</li>
         <li><code>domaindoctor:domains</code>: stores recent domain searches locally in your browser, never in our proprietary external database.</li>
       </ul>
 
-      <h2>Analytics cookies</h2>
-      <p>If accepted, Google Analytics 4 may set analytics cookies such as <code>_ga</code> and related measurement cookies to produce aggregate visit metrics. Advertising storage and personalization consent are denied by default.</p>
-
-      <h2>Change your choice</h2>
-      <p>Use “Cookie settings” in the footer to reopen the banner, or clear this site’s storage from your browser settings.</p>
+      <p>You can clear this site’s local storage from your browser settings.</p>
     </LegalPage>
   </main>
 </BaseLayout>
